@@ -5488,7 +5488,32 @@ function renderHomeDayCurve(body,day,previousMeter){
     <div class="home-day-curve-plot"></div>`;
   const meter=body.querySelector('select');
   const plot=body.querySelector('.home-day-curve-plot');
-  const draw=()=>{plot.innerHTML=buildMiniDayChart(day, readings.filter(e=>e.meterNameKey===meter.value));};
+  const draw=()=>{
+    const selected=readings.filter(e=>e.meterNameKey===meter.value);
+    plot.innerHTML=buildMiniDayChart(day,selected);
+    const svg=plot.querySelector('svg');
+    if(!svg) return;
+    const width=svg.viewBox.baseVal.width;
+    const height=svg.viewBox.baseVal.height;
+    svg.setAttribute('xmlns','http://www.w3.org/2000/svg');
+    svg.setAttribute('width',width*4);
+    svg.setAttribute('height',height*4);
+    svg.style.cssText='display:block;width:100%;min-width:'+width*2+'px;height:auto;background:white;font-family:sans-serif';
+    const scroll=document.createElement('div');
+    scroll.style.overflowX='auto';
+    plot.append(scroll);
+    scroll.append(svg);
+    const download=document.createElement('a');
+    const copy=svg.cloneNode(true);
+    copy.style.cssText='background:white;font-family:sans-serif';
+    download.href='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(copy));
+    download.download='Kleo-今日血糖曲線.svg';
+    download.textContent='下載清晰圖檔';
+    const hint=document.createElement('p');
+    hint.textContent='左右滑動查看整日曲線　';
+    hint.append(download);
+    plot.prepend(hint);
+  };
   meter.value=defaultMeter;
   meter.addEventListener('change',draw);
   draw();
@@ -5502,7 +5527,7 @@ function buildMiniDayChart(day,readings=filteredGlucoseReadings(day.glucose)){
   const yMin = Math.floor(Math.min(Math.min(...vals),4)/2)*2;
   const yMax = Math.ceil(Math.max(Math.max(...vals),20)/2)*2;
   const yRange = yMax-yMin || 1;
-  const W=520, padL=32, padR=8;
+  const W=520, padL=32, padR=16;
   const chartW = W-padL-padR;
   const xForFixed = t => padL + (toMinutes(t)/1440)*chartW; // x doesn't depend on padB, safe to compute early
 
@@ -5592,7 +5617,7 @@ function buildMiniDayChart(day,readings=filteredGlucoseReadings(day.glucose)){
     if(x - lastLabelX >= MIN_LABEL_GAP){
       const label = `${e.time} ${e.value}`;
       const boxW = Math.max(28, label.length*5.4);
-      const boxX = x + 4; // to the right of the point, same height
+      const boxX = Math.min(x + 4, W - boxW - 2);
       const boxY = y - 6.5;
       svg += `<rect x="${boxX.toFixed(1)}" y="${boxY.toFixed(1)}" width="${boxW.toFixed(1)}" height="13" rx="3" fill="${dotColor}" opacity="0.9"/>`;
       svg += `<text x="${(boxX+boxW/2).toFixed(1)}" y="${(boxY+9.5).toFixed(1)}" font-size="8" fill="#fff" text-anchor="middle">${label}</text>`;
