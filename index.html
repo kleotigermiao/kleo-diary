@@ -562,6 +562,9 @@ textarea{resize:vertical; min-height:64px;}
   display:none; align-items:center; justify-content:center; padding:24px;
 }
 .lightbox.open{display:flex;}
+.lightbox.zoomed{display:block;overflow:auto;}
+.lightbox.zoomed img{width:auto;height:auto;max-width:none;max-height:none;}
+.lightbox-close{position:fixed;right:12px;top:max(12px,env(safe-area-inset-top));z-index:1;min-height:44px;padding:0 14px;border-radius:8px;}
 .lightbox img{max-width:100%; max-height:100%; border-radius:8px;}
 
 /* Sync modal */
@@ -922,7 +925,7 @@ textarea{resize:vertical; min-height:64px;}
 </div>
 <button type="button" id="noteSideSave" class="note-side-save" aria-label="儲存備註">儲存</button>
 
-<div class="lightbox" id="lightbox"><img id="lightboxImg" src="" alt="放大照片"></div>
+<div class="lightbox" id="lightbox"><button type="button" class="lightbox-close">關閉</button><img id="lightboxImg" src="" alt="放大照片"></div>
 
 <div class="sheet-backdrop" id="reportBackdrop"></div>
 <div class="sync-sheet" id="reportConfigSheet">
@@ -2903,8 +2906,13 @@ function openSlotPicker(dateStr, slotIdx){
 }
 
 
-document.getElementById('lightbox').addEventListener('click', ()=>{
-  document.getElementById('lightbox').classList.remove('open');
+document.getElementById('lightbox').addEventListener('click', event=>{
+  const viewer=event.currentTarget;
+  if(event.target.id==='lightboxImg'){
+    viewer.classList.toggle('zoomed');
+    return;
+  }
+  viewer.classList.remove('open','zoomed');
 });
 
 // ---- Add-entry sheet ----
@@ -4738,12 +4746,16 @@ function readExifDateTime(file){
   });
 }
 
-function compressImage(file, maxDim=500, quality=0.75){
+function prepareDiaryPhoto(file, maxDim=3200, quality=0.94){
   return new Promise((resolve, reject)=>{
     const reader = new FileReader();
     reader.onload = ()=>{
       const img = new Image();
       img.onload = ()=>{
+        if(/^data:image\/(jpeg|png);base64,/i.test(reader.result)){
+          resolve(reader.result);
+          return;
+        }
         let { width, height } = img;
         if(width > maxDim || height > maxDim){
           if(width > height){ height = Math.round(height*(maxDim/width)); width = maxDim; }
@@ -4771,10 +4783,10 @@ fPhoto.addEventListener('change', async ()=>{
       if(!exifResult){
         exifResult = await readExifDateTime(file).catch(()=>null);
       }
-      const compressed = await compressImage(file);
+      const photo = await prepareDiaryPhoto(file);
       const id = makePhotoId();
-      await idbPutPhoto(id, compressed);
-      photoCache.set(id, compressed);
+      await idbPutPhoto(id, photo);
+      photoCache.set(id, photo);
       currentPhotos.push(id);
     }
     renderPhotoPreview();
@@ -7924,7 +7936,7 @@ async function buildFullBackup(){
   // Build a map of which filenames belong to each (dateStr,cat,idx) entry, in order
   const filenamesByEntry = {};
   photoEntries.forEach(pe=>{
-    const filename = String(seq).padStart(4,'0') + '.jpg';
+    const filename = String(seq).padStart(4,'0') + (/^data:image\/png;/i.test(pe.photo) ? '.png' : '.jpg');
     const base64Payload = pe.photo.split(',')[1];
     photoFolder.file(filename, base64Payload, {base64:true});
     const key = `${pe.dateStr}|${pe.cat}|${pe.idx}`;
@@ -7940,7 +7952,7 @@ async function buildFullBackup(){
     entry.photos = filenamesByEntry[key];
   });
   zip.file('data.json', JSON.stringify(exportData, null, 2));
-  zip.file('說明.txt', `Kleo 健康記錄完整備份\n產生時間：${new Date().toLocaleString('zh-TW')}\n共 ${photoEntries.length} 張照片，依序命名為 0001.jpg ~ ${String(photoEntries.length).padStart(4,'0')}.jpg，存於 photos 資料夾。\ndata.json 為完整記錄，每筆記錄的 photos 欄位是對應的檔名陣列。\n\n還原方式：打開Kleo App → 匯入 → 選擇這個.zip檔案。`);
+  zip.file('說明.txt', `Kleo 健康記錄完整備份\n產生時間：${new Date().toLocaleString('zh-TW')}\n共 ${photoEntries.length} 張照片，依序命名為 四位數流水號，存於 photos 資料夾。\ndata.json 為完整記錄，每筆記錄的 photos 欄位是對應的檔名陣列。\n\n還原方式：打開Kleo App → 匯入 → 選擇這個.zip檔案。`);
   const blob = await zip.generateAsync({type:'blob'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -7974,7 +7986,7 @@ async function restoreFromZipFile(file){
     for(const name of fileNames){
       const base64 = await zip.files[name].async('base64');
       const shortName = name.split('/').pop();
-      photoFiles[shortName] = 'data:image/jpeg;base64,' + base64;
+      photoFiles[shortName] = (/\.png$/i.test(shortName) ? 'data:image/png;base64,' : 'data:image/jpeg;base64,') + base64;
     }
     Object.keys(incoming).forEach(dateStr=>{
       PHOTO_CAT_LIST.forEach(cat=>{
