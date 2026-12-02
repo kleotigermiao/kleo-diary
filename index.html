@@ -970,6 +970,7 @@ textarea{resize:vertical; min-height:64px;}
   </div>
   <label style="margin-top:18px;">顯示欄位（取消勾選可隱藏，拖曳 ⠿ 可調整順序）</label>
   <div class="col-check-grid" id="colCheckGrid"></div>
+  <button type="button" class="save-btn" id="openDoctorReport">醫師版 AM/PM 對照表</button>
   <button class="save-btn" id="genReportBtn">產生報表</button>
 </div>
 
@@ -986,7 +987,7 @@ textarea{resize:vertical; min-height:64px;}
     <button class="sync-btn report-tab-btn active" id="reportTabTable" data-tab="table">資料表</button>
     <button class="sync-btn report-tab-btn" id="reportTabWeekly" data-tab="weekly">每週摘要</button>
     <button class="sync-btn report-tab-btn" id="reportTabPattern" data-tab="pattern">進食模式</button>
-    <button class="sync-btn report-tab-btn" id="reportTabAmpm" data-tab="ampm">AM/PM對照表</button>
+    <button class="sync-btn report-tab-btn" id="reportTabAmpm" data-tab="ampm">醫師版 AM/PM 對照表</button>
   </div>
   <div id="reportContent"></div>
   <div id="weeklySummaryView" style="display:none;">
@@ -5072,6 +5073,7 @@ document.querySelectorAll('.report-tab-btn').forEach(btn=>{
     document.getElementById('weeklySummaryView').style.display = tab==='weekly' ? 'block' : 'none';
     document.getElementById('foodPatternView').style.display = tab==='pattern' ? 'block' : 'none';
     document.getElementById('ampmTableView').style.display = tab==='ampm' ? 'block' : 'none';
+    if(tab==='table') generateReport();
     if(tab==='weekly') renderWeeklySummary();
     if(tab==='pattern') renderFoodPatternView();
     if(tab==='ampm') renderAmpmTable();
@@ -5951,7 +5953,7 @@ function buildTestingGapHtml(){
     ${settingsLinkHtml}
   </div>`;
 }
-function ampmFoodSummary(dateStr, isPm){
+function ampmFoodSummary(dateStr, isPm,en=false){
   const next=new Date(dateStr+'T12:00:00');next.setDate(next.getDate()+1);
   const nextStr=next.getFullYear()+'-'+String(next.getMonth()+1).padStart(2,'0')+'-'+String(next.getDate()).padStart(2,'0');
   const kcalMap=loadFoodBrandKcal();
@@ -5978,18 +5980,23 @@ function ampmFoodSummary(dateStr, isPm){
       });
     });
   });
-  if(!result.feeds)return {html:'—',full:'無進食紀錄'};
+  if(!result.feeds)return {html:'—',full:en?'No food logged':'無進食紀錄'};
   const f=n=>Number(n.toFixed(1));
-  const full=`乾糧 ${f(result.dry)}g；罐頭 ${f(result.wet)}g；其他 ${f(result.other)}g；已知熱量 ${f(result.kcal)} kcal；已知碳水 ${result.carb.toFixed(2)}g；進食 ${result.feeds} 次${result.unknown?'（部分食品熱量或碳水資料缺失）':''}`;
+  const full=en?`Dry ${f(result.dry)} g · Canned ${f(result.wet)} g · Other ${f(result.other)} g · ${f(result.kcal)} kcal · Carbs ${result.carb.toFixed(2)} g · ${result.feeds} feed(s)${result.unknown?" (partial)":""}`:`乾糧 ${f(result.dry)}g；罐頭 ${f(result.wet)}g；其他 ${f(result.other)}g；已知熱量 ${f(result.kcal)} kcal；已知碳水 ${result.carb.toFixed(2)}g；進食 ${result.feeds} 次${result.unknown?'（部分食品熱量或碳水資料缺失）':''}`;
   return {html:`<span class="ampm-food-grams">${f(result.dry+result.wet+result.other)}g</span><br><small>${f(result.kcal)}kcal / ${result.carb.toFixed(2)}C</small>${result.unknown?'*':''}`,full};
 }
-function ampmWater(day,next,pm){
+function ampmWater(day,next,pm,settings,en){
+  const missing=new Set();
+  const hours=(record,low,high)=>(record?.food||[]).filter(e=>/^\d{1,2}:\d{2}$/.test(e.time||'') && toMinutesOfDay(e.time)>=low && toMinutesOfDay(e.time)<high);
+  const meals=pm?[...hours(day,960,1440),...hours(next,0,240)]:hours(day,240,960);
+  const {dry,canned}=foodMoistureTotals(meals,settings,missing);
   const groups=pm?[[day,['lateevening']],[next,['midnight','morning']]]:[[day,['daytime','evening']]];
   const totals=groups.map(([d,tags])=>{
     const rows=(d?.water||[]).filter(e=>tags.includes(e.period)&&e.ml!=null&&e.ml!==''&&Number.isFinite(+e.ml));
-    return rows.length?rows.reduce((n,e)=>n+Number(e.ml),0):null;
+    return rows.length?rows.reduce((n,e)=>n+waterBowlMeasuredAmount(e),0):null;
   });
-  return totals.every(v=>v===null)?'—':Number(totals.reduce((n,v)=>n+(v??0),0).toFixed(1))+' mL'+(totals.includes(null)?'（部分）':'');
+  if(totals.every(v=>v===null)&&!(dry+canned>0))return '—';
+  return Number(totals.reduce((n,v)=>n+(v??0),dry+canned).toFixed(1))+' mL'+(totals.includes(null)||missing.size||!meals.length?(en?' (partial)':'（部分）'):'');
 }
 function ampmOutputs(day){
   const rows=day.urine||[], stool=day.stool||[];
@@ -5998,11 +6005,16 @@ function ampmOutputs(day){
   const notes=stool.map(e=>String(e.note||'').trim()).filter(n=>!['未排便','無排便','沒有排便','沒大便','0次','0 次'].includes(n));
   return [urine,stool.length?notes.length+' 次'+(notes.length?' · '+notes.map(n=>n||'性狀未記').join('、'):''):'—'];
 }
+let ampmEnglish=localStorage.getItem('ampmReportLanguage')==='en';
 function renderAmpmTable(){
+  const en=ampmEnglish, t=(zh,english)=>en?english:zh;
+  const settings=loadHydrationSettings();
   const el = document.getElementById('ampmTableView');
   const days = getLastNDates(30);
   const hourCols = Array.from({length:11}, (_,i)=>i+1);
-  let html=buildTestingGapHtml()+`<button class="sync-btn" id="ampmPdf">列印／儲存醫師版 PDF</button><section id="ampmDoctor"><h3>Kleo · AM/PM 照護對照表</h3><p>Food：AM 04:00–16:00，PM 16:00–隔日 04:00（不含結束時間）。水碗飲水：AM 08:00–20:00，PM 20:00–隔日 08:00。尿量與排便按日曆日統計。「部分」表示缺少部分量測，「—」表示未記錄。血糖 mmol/L，胰島素 U。</p><table class="ampm-table"><thead><tr><th>日期</th><th>時段</th><th>Food</th><th>飲水</th><th>PS</th><th>Units</th>${hourCols.map(h=>`<th>+${h}</th>`).join('')}<th>全日尿量</th><th>全日排便</th><th>備註</th></tr></thead><tbody>`;
+  const fields=[t('食物','Food'),t('總攝水','Water intake'),'PS',t('劑量','Dose'),...hourCols.map(h=>'+'+h)];
+  const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。「部分」表示資料不齊。尿便按日曆日。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Partial = incomplete records. Urine and stool are calendar-day totals.');
+  let html=`<div><button class="sync-btn" id="ampmLanguage">${t('English','中文')}</button> <button class="sync-btn" id="ampmPdf">${t('列印／儲存 PDF','Print / Save PDF')}</button></div><section id="ampmDoctor"><h3>Kleo · ${t('醫師版 AM/PM 對照表','Veterinary AM/PM Report')}</h3><p>${guide}</p><table class="ampm-table"><thead><tr><th rowspan="2">${t('日期','Date')}</th><th colspan="15" class="ampm-am-group">AM</th><th colspan="15" class="ampm-pm-group">PM</th>${[t('全日尿量','Daily urine'),t('全日排便','Daily stool'),t('備註','Notes')].map(v=>'<th rowspan="2">'+v+'</th>').join('')}</tr><tr>${['ampm-am-group','ampm-pm-group'].map(c=>fields.map(f=>'<th class="'+c+'">'+f+'</th>').join('')).join('')}</tr></thead><tbody>`;
   days.forEach(dateStr=>{
     const day = data[dateStr]||{};
     const nextDate = new Date(dateStr+'T00:00:00'); nextDate.setDate(nextDate.getDate()+1);
@@ -6012,7 +6024,7 @@ function renderAmpmTable(){
     const { amSession, pmSession, remarks } = buildDaySessionsForAmpm(dateStr, day, data[nextDateStr], data[prevDateStr]);
     const hasAnyGlucose = filteredGlucoseReadings(day.glucose).some(e=>typeof e.value==='number');
     const hasAnyInsulin = (day.insulin||[]).length>0;
-    if(!amSession && !pmSession && !remarks && !hasAnyGlucose && !hasAnyInsulin && !['food','water','urine','stool'].some(k=>day[k]?.length) && ampmWater(day,data[nextDateStr],true)==='—' && ampmFoodSummary(dateStr,true).html==='—') return; // skip only if truly nothing logged that day
+    if(!amSession && !pmSession && !remarks && !hasAnyGlucose && !hasAnyInsulin && !['food','water','urine','stool'].some(k=>day[k]?.length) && ampmWater(day,data[nextDateStr],true,settings,en)==='—' && ampmFoodSummary(dateStr,true).html==='—') return; // skip only if truly nothing logged that day
     function valCell(v, extraClass){
       if(v==null) return `<td class="${extraClass}"></td>`;
       return `<td class="${extraClass}" style="background:${ampmValueColor(v)};color:#fff;font-weight:600;">${v}</td>`;
@@ -6030,23 +6042,28 @@ function renderAmpmTable(){
     const [urine,stool]=ampmOutputs(day);
     const unassigned=(day.water||[]).filter(e=>!['daytime','evening','lateevening','midnight','morning'].includes(e.period)).map(e=>'飲水時段未記 '+(e.ml??'—')+' mL');
     const detail=[remarks,...unassigned].filter(Boolean).join('；');
-    html+=`<tr><td rowspan="2" class="ampm-date">${dateStr}</td><th>AM</th>${sessionCells(amSession,'ampm-am-group',ampmFoodSummary(dateStr,false),ampmWater(day,data[nextDateStr],false))}
-    <td rowspan="2">${urine}</td><td rowspan="2" style="white-space:normal">${escapeHtml(stool)}</td><td rowspan="2" class="ampm-remarks" data-full-remarks="${escapeHtml(detail)}">${escapeHtml(detail)}</td></tr>
-    <tr><th>PM</th>${sessionCells(pmSession,'ampm-pm-group',ampmFoodSummary(dateStr,true),ampmWater(day,data[nextDateStr],true))}</tr>`;
+    const localized=v=>en?v.replace(/（部分）/g,' (partial)').replace(/量未記/g,'volume unknown').replace(/性狀未記/g,'consistency unknown').replace(/不正常/g,'abnormal').replace(/正常/g,'normal').replace(/軟便/g,'soft').replace(/拉稀|腹瀉/g,'diarrhea').replace(/ 次/g,'×').replace(/飲水時段未記/g,'Water interval unknown'):v;
+    html+=`<tr><td class="ampm-date">${dateStr}</td>${sessionCells(amSession,'ampm-am-group',ampmFoodSummary(dateStr,false,en),ampmWater(day,data[nextDateStr],false,settings,en))}${sessionCells(pmSession,'ampm-pm-group',ampmFoodSummary(dateStr,true,en),ampmWater(day,data[nextDateStr],true,settings,en))}
+    <td>${localized(urine)}</td><td style="white-space:normal">${escapeHtml(localized(stool))}</td><td class="ampm-remarks" data-full-remarks="${escapeHtml(localized(detail))}">${escapeHtml(localized(detail))}</td></tr>`;
   });
   html += `</tbody></table>
     <div class="ampm-legend">
-      <b>欄位說明：</b>Food = 該週期實際進食克數／已知熱量／已知碳水（C，g；*表示資料未齊，點擊可看明細）　PS = 打針前血糖（Pre-Shot）　Units = 劑量　+1~+11 = 打針後幾小時的血糖讀數；如果那個時段還沒打針，會直接依時間順序列出當時段的血糖讀數　顯示最近30天<br>
-      <b>顏色說明：</b>
+      ${t('最近 30 天。食物顯示克數、已知熱量與碳水（C，g）。PS 為針前血糖（mmol/L），劑量以 U 計。+1 至 +11 為注射後小時，無注射紀錄時依讀值時間排序。','Last 30 days. Food shows grams, known kcal and carbohydrates (C, g). PS = pre-shot glucose (mmol/L). Dose in U. +1 to +11 = hours after injection. Without an injection record, readings are shown in time order.')}<br>
       <span class="swatch" style="background:#1A1A1A;"></span>&gt;27.7　
       <span class="swatch" style="background:#E53935;"></span>22.2-27.7　
       <span class="swatch" style="background:#D81B93;"></span>16.7-22.1　
       <span class="swatch" style="background:#F5B400;"></span>11.1-16.6　
-      <span class="swatch" style="background:#2E7D32;"></span>5.6-11.0（目標範圍）　
+      <span class="swatch" style="background:#2E7D32;"></span>5.6-11.0　
       <span class="swatch" style="background:#1E88E5;"></span>4.4-5.5　
-      <span class="swatch" style="background:#FB8C00;"></span>&lt;4.4（該處理了！）
+      <span class="swatch" style="background:#FB8C00;"></span>&lt;4.4
     </div></section>`;
   el.innerHTML = html;
+  el.insertAdjacentHTML('beforeend',buildTestingGapHtml());
+  el.querySelector('#ampmLanguage').onclick=()=>{
+    ampmEnglish=!ampmEnglish;
+    localStorage.setItem('ampmReportLanguage',ampmEnglish?'en':'zh');
+    renderAmpmTable();
+  };
   el.querySelector('#ampmPdf').onclick=()=>window.print();
 
   el.querySelectorAll('.ampm-remarks').forEach(td=>{
@@ -6297,12 +6314,9 @@ function waterBowlMeasuredAmount(entry){
  const ml=Number(entry.ml),transferred=Number(entry.transferred)||0;
  return Number.isFinite(ml)?ml+Math.max(0,transferred):NaN;
 }
-function hydrationDay(date,settings=loadHydrationSettings()){
- const day=data[date]||{},missing=new Set();
- const drinks=(day.water||[]).filter(e=>e.ml!==null&&e.ml!==''&&Number.isFinite(Number(e.ml))&&Number(e.ml)>=0);
- const direct=drinks.reduce((sum,e)=>sum+waterBowlMeasuredAmount(e),0);
- let canned=0,dry=0,added=0;
- (day.food||[]).forEach(e=>{
+function foodMoistureTotals(entries,settings,missing){
+ let canned=0,dry=0;
+ entries.forEach(e=>{
   parseFoodEntryGroups(e.note).forEach(g=>{
    const isCanned=String(g.type).includes('罐頭'),isDry=String(g.type).includes('乾糧');
    if((!isCanned&&!isDry) || g.unit!=='g' || !(g.grams>0))return;
@@ -6317,6 +6331,14 @@ function hydrationDay(date,settings=loadHydrationSettings()){
    });
   });
  });
+ return {canned,dry};
+}
+function hydrationDay(date,settings=loadHydrationSettings()){
+ const day=data[date]||{},missing=new Set();
+ const drinks=(day.water||[]).filter(e=>e.ml!==null&&e.ml!==''&&Number.isFinite(Number(e.ml))&&Number(e.ml)>=0);
+ const direct=drinks.reduce((sum,e)=>sum+waterBowlMeasuredAmount(e),0);
+ const {canned,dry}=foodMoistureTotals(day.food||[],settings,missing);
+ let added=0;
  [...(day.food||[]),...(day.noteEntries||[])].forEach(e=>{
   const w=e.wetBowlWeighing;
   if(!w)return;
@@ -6709,6 +6731,17 @@ function wireColumnDragReorder(){
   });
 }
 
+document.getElementById('openDoctorReport').onclick=()=>{
+  reportConfigSheet.classList.remove('open');
+  reportBackdrop.classList.remove('open');
+  document.getElementById('main').style.display='none';
+  document.querySelector('.topbar').style.display='none';
+  fabBtn.style.display='none';
+  backToTodayBtn.style.display='none';
+  reportView.style.display='block';
+  document.getElementById('reportTabAmpm').click();
+  window.scrollTo(0,0);
+};
 genReportBtn.addEventListener('click', generateReport);
 backFromReport.addEventListener('click', ()=>{
   reportView.style.display = 'none';
