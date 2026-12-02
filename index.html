@@ -789,7 +789,9 @@ textarea{resize:vertical; min-height:64px;}
   #ampmTableView{overflow:visible!important;max-height:none!important;padding:0!important}
   #ampmDoctor .ampm-table{width:100%;table-layout:auto}
   #ampmDoctor .ampm-table :is(td,th){position:static;width:auto;min-width:0;max-width:none;font-size:8pt;padding:2px;white-space:normal;overflow-wrap:anywhere}
-  #ampmDoctor .ampm-table td.ampm-remarks{max-width:35mm}
+  #ampmDoctor .ampm-table colgroup{display:none}
+  #ampmDoctor .ampm-table thead tr:first-child th:last-child,
+  #ampmDoctor .ampm-table td.ampm-remarks{display:none}
 }
 #ampmDoctor .ampm-compact{display:none}
 @media screen{
@@ -6023,7 +6025,7 @@ function ampmWater(day,next,pm,settings,en){
     return rows.length?rows.reduce((n,e)=>n+waterBowlMeasuredAmount(e),0):null;
   });
   if(totals.every(v=>v===null)&&!(dry+canned>0))return '—';
-  return Number(totals.reduce((n,v)=>n+(v??0),dry+canned).toFixed(1))+' mL'+(totals.includes(null)||missing.size||!meals.length?(en?' (incomplete data)':'（資料不全）'):'');
+  return Number(totals.reduce((n,v)=>n+(v??0),dry+canned).toFixed(1))+' mL'+(totals.includes(null)||missing.size||!meals.length?'*':'');
 }
 function ampmOutputs(day){
   const rows=day.urine||[], stool=day.stool||[];
@@ -6055,7 +6057,7 @@ function renderAmpmTable(){
   const days = getLastNDates(30);
   const hourCols = Array.from({length:11}, (_,i)=>i+1);
   const fields=[t('食物','Food'),t('總攝水','Water intake'),'PS',t('劑量','Dose'),...hourCols.map(h=>'+'+h)];
-  const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。「資料不全」表示缺少水碗量測、飲食紀錄或含水率。尿便按日曆日。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Incomplete data = a missing bowl measurement, food log or moisture value. Urine and stool are calendar-day totals.');
+  const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。尿便按日曆日。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Urine and stool are calendar-day totals.');
   let html=`<div><button class="sync-btn" id="ampmLanguage">${t('English','中文')}</button> <button class="sync-btn" id="ampmPdf">${t('列印／儲存 PDF','Print / Save PDF')}</button></div><section id="ampmDoctor"><h3>Kleo · ${t('醫師版 AM/PM 對照表','Veterinary AM/PM Report')}</h3><p>${guide}</p><p>${t('排便：','Stool: ')}${STOOL_STATES.map(s=>s.icon+' '+(en?s.en:(s.label||s.value))).join(en?' · ':'　')}</p><table class="ampm-table"><thead><tr><th rowspan="2">${t('日期','Date')}</th><th colspan="15" class="ampm-am-group">AM</th><th colspan="15" class="ampm-pm-group">PM</th>${[t('全日尿量','Daily urine'),t('全日排便','Daily stool'),t('備註','Notes')].map(v=>'<th rowspan="2">'+v+'</th>').join('')}</tr><tr>${['ampm-am-group','ampm-pm-group'].map(c=>fields.map(f=>'<th class="'+c+'">'+f+'</th>').join('')).join('')}</tr></thead><tbody>`;
   days.forEach(dateStr=>{
     const day = data[dateStr]||{};
@@ -6102,7 +6104,7 @@ function renderAmpmTable(){
     <td>${localized(urine)}</td><td style="white-space:normal">${escapeHtml(localized(stool))}</td><td class="ampm-remarks" data-full-remarks="${escapeHtml(detail)}"><span class="ampm-note-preview">${escapeHtml(detail)}</span></td></tr>`;
   });
   html += `</tbody></table>
-    <div class="ampm-legend">
+    <div class="ampm-legend"><div>${t('* 總攝水量為已記錄的小計，可能缺少水碗量測、飲食紀錄或食物含水率。','* Water intake is a subtotal of available records. A bowl measurement, food log or food moisture value may be missing.')}</div>
       ${t('最近 30 天。食物顯示克數、已知熱量與碳水（C，g）。PS 為針前血糖（mmol/L），劑量以 U 計。+1 至 +11 為注射後小時，無注射紀錄時依讀值時間排序。','Last 30 days. Food shows grams, known kcal and carbohydrates (C, g). PS = pre-shot glucose (mmol/L). Dose in U. +1 to +11 = hours after injection. Without an injection record, readings are shown in time order.')}<br>
       <span class="swatch" style="background:#1A1A1A;"></span>&gt;27.7　
       <span class="swatch" style="background:#E53935;"></span>22.2-27.7　
