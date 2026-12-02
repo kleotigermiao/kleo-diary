@@ -806,6 +806,9 @@ textarea{resize:vertical; min-height:64px;}
   .ampm-compact table{border-collapse:collapse;width:100%;table-layout:fixed}
   .ampm-compact :is(th,td){padding:4px;border:1px solid var(--line);text-align:center;white-space:normal;overflow-wrap:anywhere}
 }
+@media screen{
+  .ampm-note-preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+}
 </style>
 </head>
 <body>
@@ -5739,7 +5742,7 @@ function clusterFeedingTimes(allTimes){
 }
 // ---- AM/PM session table (Feline Diabetes Support Group style) ----
 function toMinutesOfDay(t){ const [h,m]=t.split(':').map(Number); return h*60+m; }
-function buildDaySessionsForAmpm(dateStr, day, nextDayData, prevDayData){
+function buildDaySessionsForAmpm(dateStr, day, nextDayData, prevDayData, concise=false){
   const insulinEntries = (day.insulin||[]).filter(e=>/^\d{1,2}:\d{2}$/.test(e.time||'')).sort((a,b)=>a.time.localeCompare(b.time));
   const glucoseEntries = filteredGlucoseReadings(day.glucose).filter(e=>/^\d{1,2}:\d{2}$/.test(e.time||'') && typeof e.value==='number').sort((a,b)=>a.time.localeCompare(b.time));
   const amShot = insulinEntries.find(e=> toMinutesOfDay(e.time) < 14*60);
@@ -5850,10 +5853,10 @@ function buildDaySessionsForAmpm(dateStr, day, nextDayData, prevDayData){
   const pmSession = buildSession(pmShot, pmShotMin, pmWindowEnd, 20*60, glucoseEntriesExtended);
 
   const remarkParts = [];
-  if(amShot) remarkParts.push(`AM injection ${amShot.time}` + (amShot.dose && amShot.dose.toLowerCase()==='skip' ? ' (SKIP)' : ''));
-  if(pmShot) remarkParts.push(`PM injection ${pmShot.time}` + (pmShot.dose && pmShot.dose.toLowerCase()==='skip' ? ' (SKIP)' : ''));
+  if(!concise && amShot) remarkParts.push(`AM injection ${amShot.time}` + (amShot.dose && amShot.dose.toLowerCase()==='skip' ? ' (SKIP)' : ''));
+  if(!concise && pmShot) remarkParts.push(`PM injection ${pmShot.time}` + (pmShot.dose && pmShot.dose.toLowerCase()==='skip' ? ' (SKIP)' : ''));
   [amSession, pmSession].forEach(s=>{
-    if(s && s.discarded){
+    if(!concise && s && s.discarded){
       s.discarded.forEach(d=> remarkParts.push(`${d.time} BG ${d.value} (same-hour dup, lower value kept)`));
     }
   });
@@ -5861,7 +5864,7 @@ function buildDaySessionsForAmpm(dateStr, day, nextDayData, prevDayData){
     if(u.ketone || u.glucose) remarkParts.push(`Urine ${u.time}: ketone ${u.ketone||'--'}, glucose ${u.glucose||'--'}`);
   });
   if(day.notes) remarkParts.push(day.notes);
-  (day.noteEntries||[]).forEach(n=>{ if(n.note) remarkParts.push(n.note); });
+  (day.noteEntries||[]).forEach(n=>{ if(n.note && !(concise && n.wetBowlId)) remarkParts.push(n.note); });
 
   return { amSession, pmSession, remarks: remarkParts.join('；') };
 }
@@ -6011,7 +6014,7 @@ function ampmWater(day,next,pm,settings,en){
     return rows.length?rows.reduce((n,e)=>n+waterBowlMeasuredAmount(e),0):null;
   });
   if(totals.every(v=>v===null)&&!(dry+canned>0))return '—';
-  return Number(totals.reduce((n,v)=>n+(v??0),dry+canned).toFixed(1))+' mL'+(totals.includes(null)||missing.size||!meals.length?(en?' (partial)':'（部分）'):'');
+  return Number(totals.reduce((n,v)=>n+(v??0),dry+canned).toFixed(1))+' mL'+(totals.includes(null)||missing.size||!meals.length?(en?' (incomplete data)':'（資料不全）'):'');
 }
 function ampmOutputs(day){
   const rows=day.urine||[], stool=day.stool||[];
@@ -6027,7 +6030,7 @@ function ampmOutputs(day){
     const known=['正常','不正常','軟便','拉稀','腹瀉'].includes(tag);
     if(!absent.includes(tag)){
       count++;
-      states.add(known?tag:'性狀未記');
+      states.add(({正常:'✅',不正常:'⚠️',軟便:'🟡',拉稀:'💧',腹瀉:'💧'})[tag]||'❔');
     }
     const note=[!known&&!absent.includes(tag)?tag:'',match?.[2]].filter(Boolean).join(' · ');
     if(note)notes.push({time:e.time,note});
@@ -6042,15 +6045,15 @@ function renderAmpmTable(){
   const days = getLastNDates(30);
   const hourCols = Array.from({length:11}, (_,i)=>i+1);
   const fields=[t('食物','Food'),t('總攝水','Water intake'),'PS',t('劑量','Dose'),...hourCols.map(h=>'+'+h)];
-  const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。「部分」表示資料不齊。尿便按日曆日。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Partial = incomplete records. Urine and stool are calendar-day totals.');
-  let html=`<div><button class="sync-btn" id="ampmLanguage">${t('English','中文')}</button> <button class="sync-btn" id="ampmPdf">${t('列印／儲存 PDF','Print / Save PDF')}</button></div><section id="ampmDoctor"><h3>Kleo · ${t('醫師版 AM/PM 對照表','Veterinary AM/PM Report')}</h3><p>${guide}</p><table class="ampm-table"><thead><tr><th rowspan="2">${t('日期','Date')}</th><th colspan="15" class="ampm-am-group">AM</th><th colspan="15" class="ampm-pm-group">PM</th>${[t('全日尿量','Daily urine'),t('全日排便','Daily stool'),t('備註','Notes')].map(v=>'<th rowspan="2">'+v+'</th>').join('')}</tr><tr>${['ampm-am-group','ampm-pm-group'].map(c=>fields.map(f=>'<th class="'+c+'">'+f+'</th>').join('')).join('')}</tr></thead><tbody>`;
+  const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。「資料不全」表示缺少水碗量測、飲食紀錄或含水率。尿便按日曆日。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Incomplete data = a missing bowl measurement, food log or moisture value. Urine and stool are calendar-day totals.');
+  let html=`<div><button class="sync-btn" id="ampmLanguage">${t('English','中文')}</button> <button class="sync-btn" id="ampmPdf">${t('列印／儲存 PDF','Print / Save PDF')}</button></div><section id="ampmDoctor"><h3>Kleo · ${t('醫師版 AM/PM 對照表','Veterinary AM/PM Report')}</h3><p>${guide}</p><p>${t('排便：✅ 正常　🟡 軟便　💧 腹瀉　⚠️ 其他異常　❔ 性狀未記','Stool: ✅ normal · 🟡 soft · 💧 diarrhea · ⚠️ other abnormal · ❔ unspecified')}</p><table class="ampm-table"><thead><tr><th rowspan="2">${t('日期','Date')}</th><th colspan="15" class="ampm-am-group">AM</th><th colspan="15" class="ampm-pm-group">PM</th>${[t('全日尿量','Daily urine'),t('全日排便','Daily stool'),t('備註','Notes')].map(v=>'<th rowspan="2">'+v+'</th>').join('')}</tr><tr>${['ampm-am-group','ampm-pm-group'].map(c=>fields.map(f=>'<th class="'+c+'">'+f+'</th>').join('')).join('')}</tr></thead><tbody>`;
   days.forEach(dateStr=>{
     const day = data[dateStr]||{};
     const nextDate = new Date(dateStr+'T00:00:00'); nextDate.setDate(nextDate.getDate()+1);
     const nextDateStr = nextDate.getFullYear()+'-'+String(nextDate.getMonth()+1).padStart(2,'0')+'-'+String(nextDate.getDate()).padStart(2,'0');
     const prevDate = new Date(dateStr+'T00:00:00'); prevDate.setDate(prevDate.getDate()-1);
     const prevDateStr = prevDate.getFullYear()+'-'+String(prevDate.getMonth()+1).padStart(2,'0')+'-'+String(prevDate.getDate()).padStart(2,'0');
-    const { amSession, pmSession, remarks } = buildDaySessionsForAmpm(dateStr, day, data[nextDateStr], data[prevDateStr]);
+    const { amSession, pmSession, remarks } = buildDaySessionsForAmpm(dateStr, day, data[nextDateStr], data[prevDateStr],true);
     const hasAnyGlucose = filteredGlucoseReadings(day.glucose).some(e=>typeof e.value==='number');
     const hasAnyInsulin = (day.insulin||[]).length>0;
     if(!amSession && !pmSession && !remarks && !hasAnyGlucose && !hasAnyInsulin && !['food','water','urine','stool'].some(k=>day[k]?.length) && ampmWater(day,data[nextDateStr],true,settings,en)==='—' && ampmFoodSummary(dateStr,true).html==='—') return; // skip only if truly nothing logged that day
@@ -6075,14 +6078,18 @@ function renderAmpmTable(){
       if(e.note)extra.push([e.time,label,e.note].filter(Boolean).join(' · '));
     });
     appendNotes(t('排便','Stool'),stoolNotes);
-    for(const [key,label] of [['urine','排尿'],['water','飲水'],['glucose','血糖'],['insulin','胰島素'],['urinalysis','尿檢']]){
+    for(const [key,label] of [['urine','排尿'],['water','飲水'],['urinalysis','尿檢']]){
       appendNotes(t(label,key),day[key]||[]);
     }
-    appendNotes(t('飲食','Food'),(day.food||[]).map(e=>({time:e.time,note:e.note?.match(/（([\s\S]*)）$/)?.[1]})));
+    for(const shot of day.insulin||[]){
+      if(Array.isArray(shot.injectionTags)&&shot.injectionTags.includes('有殘留')){
+        extra.push([shot.time,t('注射有殘留','Injection residue')].filter(Boolean).join(' · '));
+      }
+    }
     const detail=[remarks,...unassigned.map(n=>en?n.replace('飲水時段未記','Water interval unknown'):n),...extra].filter(Boolean).join('\n');
     const localized=v=>en?v.replace(/（部分）/g,' (partial)').replace(/量未記/g,'volume unknown').replace(/性狀未記/g,'consistency unknown').replace(/不正常/g,'abnormal').replace(/正常/g,'normal').replace(/軟便/g,'soft').replace(/拉稀|腹瀉/g,'diarrhea').replace(/ 次/g,'×').replace(/飲水時段未記/g,'Water interval unknown'):v;
     html+=`<tr><td class="ampm-date">${dateStr}</td>${sessionCells(amSession,'ampm-am-group',ampmFoodSummary(dateStr,false,en),ampmWater(day,data[nextDateStr],false,settings,en))}${sessionCells(pmSession,'ampm-pm-group',ampmFoodSummary(dateStr,true,en),ampmWater(day,data[nextDateStr],true,settings,en))}
-    <td>${localized(urine)}</td><td style="white-space:normal">${escapeHtml(localized(stool))}</td><td class="ampm-remarks" data-full-remarks="${escapeHtml(detail)}">${escapeHtml(detail)}</td></tr>`;
+    <td>${localized(urine)}</td><td style="white-space:normal">${escapeHtml(localized(stool))}</td><td class="ampm-remarks" data-full-remarks="${escapeHtml(detail)}"><span class="ampm-note-preview">${escapeHtml(detail)}</span></td></tr>`;
   });
   html += `</tbody></table>
     <div class="ampm-legend">
@@ -6128,9 +6135,11 @@ function renderAmpmTable(){
     });
     card.append(paired);
     if(cells[dailyStart+2].textContent){
-      const note=document.createElement('p');
+      const note=document.createElement('details');
       note.className='ampm-note-text';
-      note.textContent=t('備註','Notes')+' · '+cells[dailyStart+2].textContent;
+      const summary=document.createElement('summary');
+      summary.textContent=t('備註','Notes');
+      note.append(summary,document.createTextNode(cells[dailyStart+2].textContent));
       card.append(note);
     }
     cards.append(card);
