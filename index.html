@@ -5510,7 +5510,7 @@ function renderHomeDayCurve(body,day,previousMeter){
     svg.setAttribute('xmlns','http://www.w3.org/2000/svg');
     svg.setAttribute('width',width*4);
     svg.setAttribute('height',height*4);
-    svg.style.cssText='display:block;width:100%;min-width:'+width*2+'px;height:auto;background:white;font-family:sans-serif';
+    svg.style.cssText='display:block;width:100%;height:auto;background:white;font-family:sans-serif';
     const scroll=document.createElement('div');
     scroll.style.overflowX='auto';
     plot.append(scroll);
@@ -5522,8 +5522,18 @@ function renderHomeDayCurve(body,day,previousMeter){
     download.download='Kleo-今日血糖曲線.svg';
     download.textContent='下載清晰圖檔';
     const hint=document.createElement('p');
-    hint.textContent='左右滑動查看整日曲線　';
-    hint.append(download);
+    const zoom=document.createElement('button');
+    zoom.type='button';
+    zoom.textContent='放大看細節';
+    zoom.setAttribute('aria-pressed','false');
+    zoom.addEventListener('click',()=>{
+      const enlarge=zoom.getAttribute('aria-pressed')==='false';
+      svg.style.minWidth=enlarge ? (width*2)+'px' : '0';
+      scroll.scrollLeft=0;
+      zoom.setAttribute('aria-pressed',String(enlarge));
+      zoom.textContent=enlarge ? '顯示整日' : '放大看細節';
+    });
+    hint.append(zoom,'　',download);
     plot.prepend(hint);
   };
   meter.value=defaultMeter;
