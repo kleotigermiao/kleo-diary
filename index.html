@@ -781,6 +781,16 @@ textarea{resize:vertical; min-height:64px;}
   .sheet, .sheet-backdrop, .fab, .sync-sheet{transition:none;}
 }
   .option-btn,.food-type-btn,.food-brand-btn,.tag-add-btn,.site-grid-cell { -webkit-user-select:none;user-select:none;-webkit-touch-callout:none; }
+@media print{
+  @page ampm {size:landscape;margin:8mm}
+  body:has(#ampmTableView[style*="display: block"]){page:ampm}
+  body:has(#ampmTableView[style*="display: block"]) #reportView > :not(#ampmTableView),
+  #ampmTableView > :not(#ampmDoctor){display:none!important}
+  #ampmTableView{overflow:visible!important;max-height:none!important;padding:0!important}
+  #ampmDoctor .ampm-table{width:100%;table-layout:auto}
+  #ampmDoctor .ampm-table :is(td,th){position:static;width:auto;min-width:0;max-width:none;font-size:8pt;padding:2px;white-space:normal;overflow-wrap:anywhere}
+  #ampmDoctor .ampm-table td.ampm-remarks{max-width:35mm}
+}
 </style>
 </head>
 <body>
@@ -5973,27 +5983,28 @@ function ampmFoodSummary(dateStr, isPm){
   const full=`乾糧 ${f(result.dry)}g；罐頭 ${f(result.wet)}g；其他 ${f(result.other)}g；已知熱量 ${f(result.kcal)} kcal；已知碳水 ${result.carb.toFixed(2)}g；進食 ${result.feeds} 次${result.unknown?'（部分食品熱量或碳水資料缺失）':''}`;
   return {html:`<span class="ampm-food-grams">${f(result.dry+result.wet+result.other)}g</span><br><small>${f(result.kcal)}kcal / ${result.carb.toFixed(2)}C</small>${result.unknown?'*':''}`,full};
 }
+function ampmWater(day,next,pm){
+  const groups=pm?[[day,['lateevening']],[next,['midnight','morning']]]:[[day,['daytime','evening']]];
+  const totals=groups.map(([d,tags])=>{
+    const rows=(d?.water||[]).filter(e=>tags.includes(e.period)&&e.ml!=null&&e.ml!==''&&Number.isFinite(+e.ml));
+    return rows.length?rows.reduce((n,e)=>n+Number(e.ml),0):null;
+  });
+  return totals.every(v=>v===null)?'—':Number(totals.reduce((n,v)=>n+(v??0),0).toFixed(1))+' mL'+(totals.includes(null)?'（部分）':'');
+}
+function ampmOutputs(day){
+  const rows=day.urine||[], stool=day.stool||[];
+  const known=rows.filter(e=>e.ml!=null&&e.ml!==''&&Number.isFinite(+e.ml));
+  const urine=known.length?Number(known.reduce((s,e)=>s+Number(e.ml),0).toFixed(1))+' mL'+(known.length<rows.length?'（部分）':''):rows.length?'量未記':'—';
+  const notes=stool.map(e=>String(e.note||'').trim()).filter(n=>!['未排便','無排便','沒有排便','沒大便','0次','0 次'].includes(n));
+  return [urine,stool.length?notes.length+' 次'+(notes.length?' · '+notes.map(n=>n||'性狀未記').join('、'):''):'—'];
+}
 function renderAmpmTable(){
   const el = document.getElementById('ampmTableView');
   const days = getLastNDates(30);
   const hourCols = Array.from({length:11}, (_,i)=>i+1);
-  let html = buildTestingGapHtml() + `<table class="ampm-table"><thead>
-    <tr>
-      <th class="ampm-date-col" rowspan="2">Date</th>
-      <th class="ampm-am-group" colspan="${3+hourCols.length}">AM</th>
-      <th class="ampm-pm-group" colspan="${3+hourCols.length}">PM</th>
-      <th class="ampm-remarks-col" rowspan="2">Remarks</th>
-    </tr>
-    <tr>
-      <th class="ampm-am-group ampm-food-cell">Food</th><th class="ampm-am-group">PS</th><th class="ampm-am-group">Units</th>
-      ${hourCols.map(h=>`<th class="ampm-am-group">+${h}</th>`).join('')}
-      <th class="ampm-pm-group ampm-food-cell">Food</th><th class="ampm-pm-group">PS</th><th class="ampm-pm-group">Units</th>
-      ${hourCols.map(h=>`<th class="ampm-pm-group">+${h}</th>`).join('')}
-    </tr>
-  </thead><tbody>`;
+  let html=buildTestingGapHtml()+`<button class="sync-btn" id="ampmPdf">列印／儲存醫師版 PDF</button><section id="ampmDoctor"><h3>Kleo · AM/PM 照護對照表</h3><p>Food：AM 04:00–16:00，PM 16:00–隔日 04:00（不含結束時間）。水碗飲水：AM 08:00–20:00，PM 20:00–隔日 08:00。尿量與排便按日曆日統計。「部分」表示缺少部分量測，「—」表示未記錄。血糖 mmol/L，胰島素 U。</p><table class="ampm-table"><thead><tr><th>日期</th><th>時段</th><th>Food</th><th>飲水</th><th>PS</th><th>Units</th>${hourCols.map(h=>`<th>+${h}</th>`).join('')}<th>全日尿量</th><th>全日排便</th><th>備註</th></tr></thead><tbody>`;
   days.forEach(dateStr=>{
-    const day = data[dateStr];
-    if(!day) return;
+    const day = data[dateStr]||{};
     const nextDate = new Date(dateStr+'T00:00:00'); nextDate.setDate(nextDate.getDate()+1);
     const nextDateStr = nextDate.getFullYear()+'-'+String(nextDate.getMonth()+1).padStart(2,'0')+'-'+String(nextDate.getDate()).padStart(2,'0');
     const prevDate = new Date(dateStr+'T00:00:00'); prevDate.setDate(prevDate.getDate()-1);
@@ -6001,27 +6012,27 @@ function renderAmpmTable(){
     const { amSession, pmSession, remarks } = buildDaySessionsForAmpm(dateStr, day, data[nextDateStr], data[prevDateStr]);
     const hasAnyGlucose = filteredGlucoseReadings(day.glucose).some(e=>typeof e.value==='number');
     const hasAnyInsulin = (day.insulin||[]).length>0;
-    if(!amSession && !pmSession && !remarks && !hasAnyGlucose && !hasAnyInsulin && !(day.food||[]).length) return; // skip only if truly nothing logged that day
+    if(!amSession && !pmSession && !remarks && !hasAnyGlucose && !hasAnyInsulin && !['food','water','urine','stool'].some(k=>day[k]?.length) && ampmWater(day,data[nextDateStr],true)==='—' && ampmFoodSummary(dateStr,true).html==='—') return; // skip only if truly nothing logged that day
     function valCell(v, extraClass){
       if(v==null) return `<td class="${extraClass}"></td>`;
       return `<td class="${extraClass}" style="background:${ampmValueColor(v)};color:#fff;font-weight:600;">${v}</td>`;
     }
-    function sessionCells(session, groupClass, food){
-      if(!session) return `<td class="${groupClass} ampm-food-cell" data-full-food="${escapeHtml(food.full)}">${food.html}</td><td class="${groupClass}"></td><td class="${groupClass}"></td>` + hourCols.map(()=>`<td class="${groupClass}"></td>`).join('');
+    function sessionCells(session, groupClass, food, water){
+      if(!session) return `<td class="${groupClass} ampm-food-cell" data-full-food="${escapeHtml(food.full)}">${food.html}</td><td class="${groupClass}">${water}</td><td class="${groupClass}"></td><td class="${groupClass}"></td>` + hourCols.map(()=>`<td class="${groupClass}"></td>`).join('');
       const isSkip = session.dose && String(session.dose).toLowerCase()==='skip';
       const doseText = session.dose!=null ? String(session.dose) : '';
       const unitMatch = doseText.match(/([\d.]+\s*u)\b/i);
       const doseDisplay = isSkip ? doseText : (unitMatch ? unitMatch[1].replace(/\s+/g,'') : doseText);
-      return `<td class="${groupClass} ampm-food-cell" data-full-food="${escapeHtml(food.full)}">${food.html}</td>${valCell(session.preBg, `${groupClass} ampm-preshot`)}
+      return `<td class="${groupClass} ampm-food-cell" data-full-food="${escapeHtml(food.full)}">${food.html}</td><td class="${groupClass}">${water}</td>${valCell(session.preBg, `${groupClass} ampm-preshot`)}
         <td class="${groupClass}${isSkip?' ampm-skip':''} ampm-dose-cell" data-full-dose="${escapeHtml(doseText)}">${escapeHtml(doseDisplay)}</td>
         ${hourCols.map(h=>valCell(session.hours[h], groupClass)).join('')}`;
     }
-    html += `<tr>
-      <td class="ampm-date">${dateStr}</td>
-      ${sessionCells(amSession,'ampm-am-group',ampmFoodSummary(dateStr,false))}
-      ${sessionCells(pmSession,'ampm-pm-group',ampmFoodSummary(dateStr,true))}
-      <td class="ampm-remarks" data-full-remarks="${escapeHtml(remarks)}">${escapeHtml(remarks)}</td>
-    </tr>`;
+    const [urine,stool]=ampmOutputs(day);
+    const unassigned=(day.water||[]).filter(e=>!['daytime','evening','lateevening','midnight','morning'].includes(e.period)).map(e=>'飲水時段未記 '+(e.ml??'—')+' mL');
+    const detail=[remarks,...unassigned].filter(Boolean).join('；');
+    html+=`<tr><td rowspan="2" class="ampm-date">${dateStr}</td><th>AM</th>${sessionCells(amSession,'ampm-am-group',ampmFoodSummary(dateStr,false),ampmWater(day,data[nextDateStr],false))}
+    <td rowspan="2">${urine}</td><td rowspan="2" style="white-space:normal">${escapeHtml(stool)}</td><td rowspan="2" class="ampm-remarks" data-full-remarks="${escapeHtml(detail)}">${escapeHtml(detail)}</td></tr>
+    <tr><th>PM</th>${sessionCells(pmSession,'ampm-pm-group',ampmFoodSummary(dateStr,true),ampmWater(day,data[nextDateStr],true))}</tr>`;
   });
   html += `</tbody></table>
     <div class="ampm-legend">
@@ -6034,8 +6045,10 @@ function renderAmpmTable(){
       <span class="swatch" style="background:#2E7D32;"></span>5.6-11.0（目標範圍）　
       <span class="swatch" style="background:#1E88E5;"></span>4.4-5.5　
       <span class="swatch" style="background:#FB8C00;"></span>&lt;4.4（該處理了！）
-    </div>`;
+    </div></section>`;
   el.innerHTML = html;
+  el.querySelector('#ampmPdf').onclick=()=>window.print();
+
   el.querySelectorAll('.ampm-remarks').forEach(td=>{
     td.addEventListener('click', ()=>{
       const full = td.dataset.fullRemarks;
