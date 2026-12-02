@@ -1763,9 +1763,17 @@ function renameFoodBrand(type, oldName, newName){
   if(kcalMap[oldKey]!=null){ kcalMap[newKey] = kcalMap[oldKey]; delete kcalMap[oldKey]; saveFoodBrandKcal(kcalMap); }
   saveFoodAlias(type,oldName,newName);
 }
+const STOOL_STATES = [
+  {value:'正常',icon:'✅',en:'normal'},
+  {value:'一點點軟便',icon:'🟢',en:'slightly soft'},
+  {value:'軟便',icon:'🟡',en:'soft'},
+  {value:'拉稀',label:'腹瀉',icon:'💧',en:'diarrhea'},
+  {value:'不正常',label:'其他異常',icon:'⚠️',en:'other abnormal'},
+  {value:'性狀未記',icon:'❔',en:'unspecified'}
+];
 const FIXED_OPTIONS = {
   vomit: ['吐食物','吐水','吐毛','吐膽汁','吐泡泡'],
-  stool: ['正常','軟便','拉稀']
+  stool: STOOL_STATES.map(s=>s.value)
 };
 
 function gramsEatenInPastHours(dateStr, time, hoursBack){
@@ -4680,7 +4688,7 @@ function setCategory(cat){
     dynamicFields.innerHTML = `
       <label>狀況</label>
       <div class="option-grid" id="optionGrid">
-        ${opts.map(o=>`<button type="button" class="option-btn" data-opt="${o}">${o}</button>`).join('')}
+        ${opts.map((o,i)=>`<button type="button" class="option-btn" data-opt="${o}">${cat==='stool'?STOOL_STATES[i].icon+' '+(STOOL_STATES[i].label||o):o}</button>`).join('')}
       </div>
       <input type="hidden" id="fVal">
       <label>補充說明（可選）</label>
@@ -6028,10 +6036,11 @@ function ampmOutputs(day){
     const raw=String(e.note||'').trim();
     const match=raw.match(/^([^（(]+?)[（(]([\s\S]*)[）)]$/);
     const tag=(match?match[1]:raw).trim();
-    const known=['正常','不正常','軟便','拉稀','腹瀉'].includes(tag);
+    const state=STOOL_STATES.find(s=>s.value===tag||s.label===tag);
+    const known=!!state;
     if(!absent.includes(tag)){
       count++;
-      states.add(({正常:'✅',不正常:'⚠️',軟便:'🟡',拉稀:'💧',腹瀉:'💧'})[tag]||'❔');
+      states.add(state?.icon||'❔');
     }
     const note=[!known&&!absent.includes(tag)?tag:'',match?.[2]].filter(Boolean).join(' · ');
     if(note)notes.push({time:e.time,note});
@@ -6047,7 +6056,7 @@ function renderAmpmTable(){
   const hourCols = Array.from({length:11}, (_,i)=>i+1);
   const fields=[t('食物','Food'),t('總攝水','Water intake'),'PS',t('劑量','Dose'),...hourCols.map(h=>'+'+h)];
   const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。「資料不全」表示缺少水碗量測、飲食紀錄或含水率。尿便按日曆日。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Incomplete data = a missing bowl measurement, food log or moisture value. Urine and stool are calendar-day totals.');
-  let html=`<div><button class="sync-btn" id="ampmLanguage">${t('English','中文')}</button> <button class="sync-btn" id="ampmPdf">${t('列印／儲存 PDF','Print / Save PDF')}</button></div><section id="ampmDoctor"><h3>Kleo · ${t('醫師版 AM/PM 對照表','Veterinary AM/PM Report')}</h3><p>${guide}</p><p>${t('排便：✅ 正常　🟡 軟便　💧 腹瀉　⚠️ 其他異常　❔ 性狀未記','Stool: ✅ normal · 🟡 soft · 💧 diarrhea · ⚠️ other abnormal · ❔ unspecified')}</p><table class="ampm-table"><thead><tr><th rowspan="2">${t('日期','Date')}</th><th colspan="15" class="ampm-am-group">AM</th><th colspan="15" class="ampm-pm-group">PM</th>${[t('全日尿量','Daily urine'),t('全日排便','Daily stool'),t('備註','Notes')].map(v=>'<th rowspan="2">'+v+'</th>').join('')}</tr><tr>${['ampm-am-group','ampm-pm-group'].map(c=>fields.map(f=>'<th class="'+c+'">'+f+'</th>').join('')).join('')}</tr></thead><tbody>`;
+  let html=`<div><button class="sync-btn" id="ampmLanguage">${t('English','中文')}</button> <button class="sync-btn" id="ampmPdf">${t('列印／儲存 PDF','Print / Save PDF')}</button></div><section id="ampmDoctor"><h3>Kleo · ${t('醫師版 AM/PM 對照表','Veterinary AM/PM Report')}</h3><p>${guide}</p><p>${t('排便：','Stool: ')}${STOOL_STATES.map(s=>s.icon+' '+(en?s.en:(s.label||s.value))).join(en?' · ':'　')}</p><table class="ampm-table"><thead><tr><th rowspan="2">${t('日期','Date')}</th><th colspan="15" class="ampm-am-group">AM</th><th colspan="15" class="ampm-pm-group">PM</th>${[t('全日尿量','Daily urine'),t('全日排便','Daily stool'),t('備註','Notes')].map(v=>'<th rowspan="2">'+v+'</th>').join('')}</tr><tr>${['ampm-am-group','ampm-pm-group'].map(c=>fields.map(f=>'<th class="'+c+'">'+f+'</th>').join('')).join('')}</tr></thead><tbody>`;
   days.forEach(dateStr=>{
     const day = data[dateStr]||{};
     const nextDate = new Date(dateStr+'T00:00:00'); nextDate.setDate(nextDate.getDate()+1);
