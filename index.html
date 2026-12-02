@@ -791,6 +791,21 @@ textarea{resize:vertical; min-height:64px;}
   #ampmDoctor .ampm-table :is(td,th){position:static;width:auto;min-width:0;max-width:none;font-size:8pt;padding:2px;white-space:normal;overflow-wrap:anywhere}
   #ampmDoctor .ampm-table td.ampm-remarks{max-width:35mm}
 }
+#ampmDoctor .ampm-compact{display:none}
+@media screen{
+  #ampmTableView{max-height:none!important;overflow:visible!important}
+  #ampmDoctor .ampm-table{width:100%;table-layout:fixed}
+  #ampmDoctor .ampm-table :is(td,th){position:static;width:auto;min-width:0;max-width:none;padding:3px 1px;white-space:normal;overflow-wrap:anywhere;overflow:visible;font-size:11px}
+  #ampmDoctor .ampm-table .ampm-remarks,.ampm-note-text{white-space:pre-wrap;overflow-wrap:anywhere}
+}
+@media screen and (max-width:1100px){
+  #ampmDoctor .ampm-table{display:none}
+  #ampmDoctor .ampm-compact{display:block}
+  .ampm-compact article{margin:14px 0 22px;border-top:1px solid var(--line)}
+  .ampm-compact h4,.ampm-compact p{margin:8px 0}
+  .ampm-compact table{border-collapse:collapse;width:100%;table-layout:fixed}
+  .ampm-compact :is(th,td){padding:4px;border:1px solid var(--line);text-align:center;white-space:normal;overflow-wrap:anywhere}
+}
 </style>
 </head>
 <body>
@@ -5845,7 +5860,7 @@ function buildDaySessionsForAmpm(dateStr, day, nextDayData, prevDayData){
   (day.urinalysis||[]).forEach(u=>{
     if(u.ketone || u.glucose) remarkParts.push(`Urine ${u.time}: ketone ${u.ketone||'--'}, glucose ${u.glucose||'--'}`);
   });
-  if(day.notes) remarkParts.push(day.notes.split('\n')[0]);
+  if(day.notes) remarkParts.push(day.notes);
   (day.noteEntries||[]).forEach(n=>{ if(n.note) remarkParts.push(n.note); });
 
   return { amSession, pmSession, remarks: remarkParts.join('；') };
@@ -6002,8 +6017,22 @@ function ampmOutputs(day){
   const rows=day.urine||[], stool=day.stool||[];
   const known=rows.filter(e=>e.ml!=null&&e.ml!==''&&Number.isFinite(+e.ml));
   const urine=known.length?Number(known.reduce((s,e)=>s+Number(e.ml),0).toFixed(1))+' mL'+(known.length<rows.length?'（部分）':''):rows.length?'量未記':'—';
-  const notes=stool.map(e=>String(e.note||'').trim()).filter(n=>!['未排便','無排便','沒有排便','沒大便','0次','0 次'].includes(n));
-  return [urine,stool.length?notes.length+' 次'+(notes.length?' · '+notes.map(n=>n||'性狀未記').join('、'):''):'—'];
+  const absent=['未排便','無排便','沒有排便','沒大便','0次','0 次'];
+  const notes=[],states=new Set();
+  let count=0;
+  stool.forEach(e=>{
+    const raw=String(e.note||'').trim();
+    const match=raw.match(/^([^（(]+?)[（(]([\s\S]*)[）)]$/);
+    const tag=(match?match[1]:raw).trim();
+    const known=['正常','不正常','軟便','拉稀','腹瀉'].includes(tag);
+    if(!absent.includes(tag)){
+      count++;
+      states.add(known?tag:'性狀未記');
+    }
+    const note=[!known&&!absent.includes(tag)?tag:'',match?.[2]].filter(Boolean).join(' · ');
+    if(note)notes.push({time:e.time,note});
+  });
+  return [urine,stool.length?count+' 次'+(states.size?' · '+[...states].join('、'):''):'—',notes];
 }
 let ampmEnglish=localStorage.getItem('ampmReportLanguage')==='en';
 function renderAmpmTable(){
@@ -6039,12 +6068,21 @@ function renderAmpmTable(){
         <td class="${groupClass}${isSkip?' ampm-skip':''} ampm-dose-cell" data-full-dose="${escapeHtml(doseText)}">${escapeHtml(doseDisplay)}</td>
         ${hourCols.map(h=>valCell(session.hours[h], groupClass)).join('')}`;
     }
-    const [urine,stool]=ampmOutputs(day);
+    const [urine,stool,stoolNotes]=ampmOutputs(day);
     const unassigned=(day.water||[]).filter(e=>!['daytime','evening','lateevening','midnight','morning'].includes(e.period)).map(e=>'飲水時段未記 '+(e.ml??'—')+' mL');
-    const detail=[remarks,...unassigned].filter(Boolean).join('；');
+    const extra=[];
+    const appendNotes=(label,entries)=>entries.forEach(e=>{
+      if(e.note)extra.push([e.time,label,e.note].filter(Boolean).join(' · '));
+    });
+    appendNotes(t('排便','Stool'),stoolNotes);
+    for(const [key,label] of [['urine','排尿'],['water','飲水'],['glucose','血糖'],['insulin','胰島素'],['urinalysis','尿檢']]){
+      appendNotes(t(label,key),day[key]||[]);
+    }
+    appendNotes(t('飲食','Food'),(day.food||[]).map(e=>({time:e.time,note:e.note?.match(/（([\s\S]*)）$/)?.[1]})));
+    const detail=[remarks,...unassigned.map(n=>en?n.replace('飲水時段未記','Water interval unknown'):n),...extra].filter(Boolean).join('\n');
     const localized=v=>en?v.replace(/（部分）/g,' (partial)').replace(/量未記/g,'volume unknown').replace(/性狀未記/g,'consistency unknown').replace(/不正常/g,'abnormal').replace(/正常/g,'normal').replace(/軟便/g,'soft').replace(/拉稀|腹瀉/g,'diarrhea').replace(/ 次/g,'×').replace(/飲水時段未記/g,'Water interval unknown'):v;
     html+=`<tr><td class="ampm-date">${dateStr}</td>${sessionCells(amSession,'ampm-am-group',ampmFoodSummary(dateStr,false,en),ampmWater(day,data[nextDateStr],false,settings,en))}${sessionCells(pmSession,'ampm-pm-group',ampmFoodSummary(dateStr,true,en),ampmWater(day,data[nextDateStr],true,settings,en))}
-    <td>${localized(urine)}</td><td style="white-space:normal">${escapeHtml(localized(stool))}</td><td class="ampm-remarks" data-full-remarks="${escapeHtml(localized(detail))}">${escapeHtml(localized(detail))}</td></tr>`;
+    <td>${localized(urine)}</td><td style="white-space:normal">${escapeHtml(localized(stool))}</td><td class="ampm-remarks" data-full-remarks="${escapeHtml(detail)}">${escapeHtml(detail)}</td></tr>`;
   });
   html += `</tbody></table>
     <div class="ampm-legend">
@@ -6058,6 +6096,46 @@ function renderAmpmTable(){
       <span class="swatch" style="background:#FB8C00;"></span>&lt;4.4
     </div></section>`;
   el.innerHTML = html;
+  const wide=el.querySelector('.ampm-table');
+  const cols=document.createElement('colgroup');
+  const sectionWidths=[5,5,2.5,3,...Array(11).fill(2)];
+  for(const width of [6,...sectionWidths,...sectionWidths,5,6,8]){
+    const col=document.createElement('col');
+    col.style.width=width+'%';
+    cols.append(col);
+  }
+  wide.prepend(cols);
+  const cards=document.createElement('div');
+  cards.className='ampm-compact';
+  for(const row of wide.tBodies[0].rows){
+    const cells=row.cells, periodSize=fields.length;
+    const dailyStart=1+periodSize*2;
+    const card=document.createElement('article');
+    const title=document.createElement('h4');
+    title.textContent=cells[0].textContent;
+    const daily=document.createElement('p');
+    daily.textContent=t('全日尿量','Daily urine')+' '+cells[dailyStart].textContent+'　'+t('全日排便','Daily stool')+' '+cells[dailyStart+1].textContent;
+    card.append(title,daily);
+    const paired=document.createElement('table');
+    paired.innerHTML='<thead><tr><th></th><th class="ampm-am-group">AM</th><th class="ampm-pm-group">PM</th></tr></thead><tbody></tbody>';
+    fields.forEach((field,i)=>{
+      const am=cells[1+i],pm=cells[1+periodSize+i];
+      if(i>=4&&!am.textContent&&!pm.textContent)return;
+      const line=paired.tBodies[0].insertRow();
+      const label=document.createElement('th');
+      label.textContent=field;
+      line.append(label,am.cloneNode(true),pm.cloneNode(true));
+    });
+    card.append(paired);
+    if(cells[dailyStart+2].textContent){
+      const note=document.createElement('p');
+      note.className='ampm-note-text';
+      note.textContent=t('備註','Notes')+' · '+cells[dailyStart+2].textContent;
+      card.append(note);
+    }
+    cards.append(card);
+  }
+  wide.after(cards);
   el.insertAdjacentHTML('beforeend',buildTestingGapHtml());
   el.querySelector('#ampmLanguage').onclick=()=>{
     ampmEnglish=!ampmEnglish;
