@@ -90,6 +90,20 @@ body{min-height:100vh;padding-bottom:calc(96px + var(--safe-bottom));overscroll-
   display:grid;grid-template-columns:20px repeat(6,1fr);gap:5px;
   max-width:320px;margin-top:6px;
 }
+.injection-site-options{width:100%;min-width:0;}
+.scapula-site-title{font-size:13px;font-weight:700;color:var(--ink);margin:4px 0 6px;}
+.scapula-site-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;max-width:320px;}
+.scapula-site-grid .site-grid-cell{
+  aspect-ratio:auto;min-height:38px;border-radius:8px;color:#17120A;
+  font-size:clamp(10px,2.8vw,14px);font-weight:700;white-space:nowrap;
+}
+.scapula-site-grid .site-grid-cell.selected{transform:none;border-width:3px;box-shadow:none;}
+.side-chest-sites{margin-top:10px;}
+.side-chest-sites > summary{
+  box-sizing:border-box;min-height:40px;padding:10px 7px;border:1px solid var(--line);
+  border-radius:8px;color:var(--ink);font-size:13px;font-weight:700;cursor:pointer;
+}
+.site-grid-legacy{font-size:12px;color:var(--ink-soft);margin:5px 0;}
 .site-grid-corner{}
 .site-grid-colhead, .site-grid-rowhead{
   font-size:11px;color:var(--ink-soft);text-align:center;
@@ -146,8 +160,8 @@ body{min-height:100vh;padding-bottom:calc(96px + var(--safe-bottom));overscroll-
 }
 .inject-site-grid-wrap{width:100%;height:100%;display:flex;align-items:stretch;}
 .inject-site-grid-wrap .site-grid{
-  width:100%;height:100%;max-width:none;
-  grid-template-rows:auto repeat(6,1fr);
+  width:100%;max-width:none;
+  grid-template-rows:auto repeat(6,minmax(22px,1fr));
 }
 .inject-site-grid-wrap .site-grid-colhead, .inject-site-grid-wrap .site-grid-rowhead{font-size:clamp(13px,2vw,20px);font-weight:700;}
 .site-grid.site-grid-labeled{gap:clamp(4px,0.7vw,8px);}
@@ -3682,8 +3696,9 @@ function showTagManageModal(currentName, onRename, onDelete, onMove){
     close();
   });
 }
-const SCAPULA_SITES = ['肩胛骨1','肩胛骨2','肩胛骨3'];
-function isInjectionSite(site){ return /^[A-F][1-6]$/.test(site)||SCAPULA_SITES.includes(site); }
+const LEGACY_SCAPULA_SITES = ['肩胛骨1','肩胛骨2','肩胛骨3'];
+const SCAPULA_SITES = ['左上','中上','右上','左中','正中','右中','左下','中下','右下'].map(label=>'肩胛骨'+label);
+function isInjectionSite(site){ return /^[A-F][1-6]$/.test(site)||SCAPULA_SITES.includes(site)||LEGACY_SCAPULA_SITES.includes(site); }
 function insulinOperationFields(){
   const read=id=>Array.from(document.querySelectorAll('#'+id+' input:checked'),el=>el.value);
   return {drawTags:read('insulinDrawTags'),injectionTags:read('insulinInjectionTags')};
@@ -3763,8 +3778,9 @@ function siteRecencyColor(lastUsedDate,isPreferred){
 }
 // ---- Injection info screen (view-only, for opening via Shortcut and screenshotting) ----
 let injectScreenMarkedSite = null;
-function renderInjectScreen(){
+function renderInjectScreen(resetSideChest=false){
   const el = document.getElementById('injectScreenView');
+  const sideChestOpen = !resetSideChest && !!el.querySelector('.side-chest-sites')?.open;
   const now = new Date();
   const year = now.getFullYear();
   const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -3800,7 +3816,7 @@ function renderInjectScreen(){
         <div class="inject-baseline-line"></div>
       </div>
       <div class="inject-grid-col">
-        <div class="inject-site-grid-wrap">${buildSiteGridHtml(injectScreenMarkedSite, true)}</div>
+        <div class="inject-site-grid-wrap">${buildSiteGridHtml(injectScreenMarkedSite, true, sideChestOpen)}</div>
       </div>
     </div>
   `;
@@ -3822,7 +3838,7 @@ let injectScreenTimer = null;
 function openInjectScreen(){
   injectScreenMarkedSite = null;
   document.getElementById('injectScreenView').style.display = 'flex';
-  renderInjectScreen();
+  renderInjectScreen(true);
   if(injectScreenTimer) clearInterval(injectScreenTimer);
   injectScreenTimer = setInterval(renderInjectScreen, 1000*30); // refresh every 30s so the clock stays current
 }
@@ -3841,48 +3857,39 @@ if(window.location.search.includes('view=inject') || window.location.hash==='#in
     setTimeout(openInjectScreen, 400);
   });
 }
-function buildSiteGridHtml(selectedSite, showLabels){
+function buildSiteGridHtml(selectedSite, showLabels, sideChestOpen=false){
   const usage = computeSiteUsageRecency();
   const preferred = preferredInjectionSites(usage);
   const reactionAvgs = computeSiteReactionAverage();
-  let html = `<div class="site-grid${showLabels?' site-grid-labeled':''}">
+  const scapulaTitle = '<div class="scapula-site-title">肩胛骨</div>';
+  let html = `<div class="injection-site-options">${scapulaTitle}<div class="scapula-site-grid" role="group" aria-label="肩胛骨九宮格">`;
+  SCAPULA_SITES.forEach(site=>{
+    const color=siteRecencyColor(usage[site]?.lastUsedDate,false);
+    const selected=selectedSite===site;
+    const style=selected?`background:#fff;color:#17120A;border-color:${color};`:`background:${color};${color==='#B91C1C'?'color:#fff;':''}`;
+    html += `<button type="button" class="site-grid-cell${selected?' selected':''}" data-site="${site}" aria-label="${site}" aria-pressed="${selected}" style="${style}" title="${escapeHtml(buildSiteInfoText(site,usage,reactionAvgs))}">${site.slice(3)}</button>`;
+  });
+  html += '</div>';
+  if(LEGACY_SCAPULA_SITES.includes(selectedSite)) html += `<div class="site-grid-legacy">原紀錄：${selectedSite}</div>`;
+  const sideChestSelected = /^[A-F][1-6]$/.test(selectedSite);
+  html += `<details class="side-chest-sites"${sideChestOpen?' open':''}><summary>側胸 Side Chest${sideChestSelected?`（${selectedSite}）`:''}</summary><div class="site-grid${showLabels?' site-grid-labeled':''}">
     <div class="site-grid-corner"></div>
     ${INJECTION_GRID_COLS.map(c=>`<div class="site-grid-colhead${c===3?' site-grid-divider':''}">${c}</div>`).join('')}`;
   INJECTION_GRID_ROWS.forEach(r=>{
     html += `<div class="site-grid-rowhead">${r}</div>`;
     INJECTION_GRID_COLS.forEach(c=>{
-      const label = `${r}${c}`;
-      const info = usage[label];
-      const color = siteRecencyColor(info ? info.lastUsedDate : null, preferred.has(label));
-      const isSelected = selectedSite===label;
-      const avgReaction = reactionAvgs[label];
-      const reactionEmoji = avgReaction!=null ? REACTION_EMOJIS[Math.round(avgReaction)] : null;
-      const cellText = showLabels ? (reactionEmoji || label) : '';
-      const title = info
-        ? `${label}：上次 ${info.lastUsedDate}，共用過 ${info.count} 次${avgReaction!=null ? `，平均反應 ${reactionEmoji}（${avgReaction.toFixed(1)}）` : ''}`
-        : `${label}：從沒用過`;
-      // Selected = inverted: white background, the recency color becomes bold
-      // text + a thick border instead — this has to be done as an inline
-      // style swap (not just a CSS class) since the base background is
-      // already set inline per-cell and would otherwise win over any class rule.
-      const cellStyle = isSelected
-        ? `background:#fff;color:${color};border-color:${color};`
-        : `background:${color};`;
-      html += `<button type="button" class="site-grid-cell${isSelected?' selected':''}${c===3?' site-grid-divider':''}" data-site="${label}" style="${cellStyle}" title="${title}">${cellText}</button>`;
+      const label=`${r}${c}`;
+      const color=siteRecencyColor(usage[label]?.lastUsedDate,preferred.has(label));
+      const selected=selectedSite===label;
+      const avg=reactionAvgs[label];
+      const cellText=showLabels?(REACTION_EMOJIS[Math.round(avg)]||label):'';
+      const style=selected?`background:#fff;color:${color};border-color:${color};`:`background:${color};`;
+      html += `<button type="button" class="site-grid-cell${selected?' selected':''}${c===3?' site-grid-divider':''}" data-site="${label}" aria-label="側胸 ${label}" aria-pressed="${selected}" style="${style}" title="${escapeHtml(buildSiteInfoText(label,usage,reactionAvgs))}">${cellText}</button>`;
     });
   });
-  html += `<div style="grid-column:1 / -1;margin-top:8px;">肩胛骨</div>`;
-  SCAPULA_SITES.forEach((site,index)=>{
-    const info=usage[site], color=siteRecencyColor(info?.lastUsedDate,false);
-    const selected=selectedSite===site;
-    html += `<button type="button" class="site-grid-cell${selected?' selected':''}" data-site="${site}" style="grid-column:${2+index*2} / span 2;width:100%;aspect-ratio:1;min-height:0;transform:none;${selected?`background:#fff;color:${color};border-color:${color};`:`background:${color};`}" title="${escapeHtml(buildSiteInfoText(site))}">${index+1}</button>`;
-  });
-  html += `</div>`;
-  return html;
+  return html+'</div></details></div>';
 }
-function buildSiteInfoText(site){
-  const usage = computeSiteUsageRecency();
-  const reactionAvgs = computeSiteReactionAverage();
+function buildSiteInfoText(site, usage=computeSiteUsageRecency(), reactionAvgs=computeSiteReactionAverage()){
   const info = usage[site];
   const avgReaction = reactionAvgs[site];
   const reactionEmoji = avgReaction!=null ? REACTION_EMOJIS[Math.round(avgReaction)] : null;
@@ -3912,16 +3919,19 @@ function wireSiteGridLongPress(container){
   });
 }
 function wireSiteGridPicker(){
-  document.querySelectorAll('.site-grid-cell').forEach(btn=>{
+  const picker=document.getElementById('siteGridPicker');
+  if(!picker) return;
+  picker.querySelectorAll('.site-grid-cell').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       if(btn.dataset.longPressed==='1'){ btn.dataset.longPressed=''; return; }
-      const site = btn.dataset.site;
-      document.getElementById('fSite').value = site;
-      document.getElementById('siteGridPicker').innerHTML = buildSiteGridHtml(site);
+      const site=btn.dataset.site;
+      const sideChestOpen=!!picker.querySelector('.side-chest-sites')?.open;
+      document.getElementById('fSite').value=site;
+      picker.innerHTML=buildSiteGridHtml(site,false,sideChestOpen);
       wireSiteGridPicker();
     });
   });
-  wireSiteGridLongPress(document.getElementById('siteGridPicker') || document);
+  wireSiteGridLongPress(picker);
 }
 function wireTagGroup(gridId, hiddenInputId, tagsArr, storageKey){
   document.querySelectorAll('#'+gridId+' .option-btn').forEach(btn=>{
