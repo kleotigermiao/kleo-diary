@@ -2148,20 +2148,13 @@ function petbankReminderHtml(plan,now=new Date(),state=loadPetbankState()){
     : hasMeals?'校正轉盤':'設定自動餵食時段';
   return `<button type="button" class="edit-feeding-plan-link" style="display:block;width:100%;min-height:44px;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;padding:3px 0;cursor:pointer;">🐟 小魚餵食器：${label} ›</button>`;
 }
-function petbankHomeHtml(plan){
+function petbankDailyPlanHtml(plan){
   const st=petbankStatus(plan);
-  if(!st)return '';
-  const text=st.empty?`⚠️ Petbank 剩 ${st.remaining} 格，下次餵食前請補糧`:
-    st.warning?`⚠️ Petbank 剩 ${st.remaining} 格（${st.fullMeals} 餐），請準備補糧`:
-    `🐟 目前位置 ${st.position} 號｜剩 ${st.remaining} 格`;
-  const next=st.nextAt?`｜下次 ${st.nextAt.toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false})}`:'';
-  return `<div style="margin:8px 16px 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.6;box-sizing:border-box;">
-    <strong>${text}</strong>${next}
-    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:5px 0;">
-      <button type="button" class="tag-add-btn" id="homePetbankRefilledBtn" style="min-height:44px;">✓ 已補滿 15 格</button>
-      <button type="button" class="edit-feeding-plan-link" style="border:0;background:none;text-decoration:underline;color:var(--ink-soft);min-height:44px;font-size:12px;">核對轉盤／調整格數</button>
-    </div>
-    <div style="font-size:10.5px;color:var(--ink-soft);">依排程推算，非實際落糧確認。</div>
+  if(!st && !petbankMeals(plan).length)return '';
+  const actionStyle='border:0;background:none;color:var(--ink);font:inherit;text-decoration:underline;min-height:44px;padding:0 8px;cursor:pointer;';
+  if(!st)return `<div class="planned-meal-petbank" style="font-size:12px;"><button type="button" class="edit-feeding-plan-link" style="${actionStyle}">🐟 校正轉盤</button></div>`;
+  return `<div class="planned-meal-petbank" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 6px;color:var(--ink);font-size:12px;">
+    <span title="依排程推算">🐟 現在在 ${st.position} 格</span><span aria-hidden="true">｜</span><button type="button" id="homePetbankRefilledBtn" style="${actionStyle}">補滿</button>
   </div>`;
 }
 
@@ -2495,10 +2488,11 @@ function plannedMealItems(dateStr, day){
   }).filter(Boolean);
 }
 function buildPlannedMealHtml(dateStr, day){
-  if(isDayLocked(dateStr)) return '';
-  const meals=plannedMealItems(dateStr,day);
-  if(!meals.length) return '';
+  const rotor=dateStr===todayStr()?petbankDailyPlanHtml(loadFeedingPlan()):'';
+  const meals=isDayLocked(dateStr)?[]:plannedMealItems(dateStr,day);
+  if(!meals.length && !rotor) return '';
   return `<div class="planned-meals" style="margin:5px 0 9px;">
+    ${rotor}
     ${meals.map(({key,ev,note})=>`<div class="planned-meal-row" data-date="${escapeHtml(dateStr)}" data-key="${escapeHtml(key)}"
       style="display:flex;align-items:center;gap:8px;padding:9px 10px;margin:4px 0;border-radius:9px;background:var(--paper-raised);border:1px dashed var(--line);color:var(--ink-soft);font-size:12px;">
       <span>◷ ${escapeHtml(ev.time)}　${escapeHtml(note)}</span>
@@ -2787,7 +2781,6 @@ function render(){
         ${buildCustomStatusPanel(dateStr, day)}
       </div>
       ${foodStatsHtml}
-      ${dateStr===todayStr()?petbankHomeHtml(loadFeedingPlan()):''}
       ${kcalProgressHtml}
       <div class="section">${rowsHtml}${plannedMealsHtml}${notesHtml}</div>
     </div>`;
