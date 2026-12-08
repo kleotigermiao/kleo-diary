@@ -2054,11 +2054,15 @@ function saveFeedingPlan(plan){
   markLocalChangeAndSync();
 }
 
-// Petbank 16-slot rotary feeder: three consecutive compartments per programmed meal.
+// Petbank 16-slot rotary feeder: configurable compartments per programmed meal.
 // This is a mechanical-position estimate, not proof that food was dispensed or eaten.
 const PETBANK_STATE_KEY='kleo-petbank-rotor-v1';
-const PETBANK_SLOTS_PER_MEAL=3;
-const PETBANK_REFILL_DEFAULT=2*PETBANK_SLOTS_PER_MEAL;
+const PETBANK_DEFAULT_MEAL_SLOTS=3;
+const PETBANK_REFILL_DEFAULT=6;
+function petbankMealSlots(ev){
+  const n=Number(ev?.feederSlots);
+  return Number.isInteger(n)&&n>=1&&n<=15?n:PETBANK_DEFAULT_MEAL_SLOTS;
+}
 function petbankRefillThreshold(state){
   const n=Number(state?.refillAt);
   return Number.isInteger(n)&&n>0&&n<=15?n:PETBANK_REFILL_DEFAULT;
@@ -2083,14 +2087,20 @@ function mergePetbankState(remote,force){
   }
 }
 function petbankMeals(plan){
-  return (plan||[]).filter(ev=>ev.feeder===true && ev.type==='乾糧' && /^([01]\d|2[0-3]):[0-5]\d$/.test(ev.time||''));
+  return (plan||[]).filter(ev=>ev.feeder===true && ev.type==='乾糧' && /^([01]\d|2[0-3]):[0-5]\d$/.test(ev.time||'')).sort((a,b)=>a.time.localeCompare(b.time));
+}
+function petbankPlanKey(meals){return meals.map(ev=>`${ev.time}/${petbankMealSlots(ev)}`).join('|');}
+function petbankNeedsCalibration(state,meals){
+  return !!state?.anchorAt && (typeof state.planKey==='string'
+    ? state.planKey!==petbankPlanKey(meals)
+    : state.slotsPerMeal!==PETBANK_DEFAULT_MEAL_SLOTS || meals.some(ev=>petbankMealSlots(ev)!==PETBANK_DEFAULT_MEAL_SLOTS));
 }
 function petbankStatus(plan,now=new Date(),state=loadPetbankState()){
   const meals=petbankMeals(plan);
-  if(!state || state.slotsPerMeal!==PETBANK_SLOTS_PER_MEAL || !state.anchorAt || !Number.isInteger(Number(state.anchorSlot)) || !meals.length) return null;
+  if(!state || petbankNeedsCalibration(state,meals) || !state.anchorAt || !Number.isInteger(Number(state.anchorSlot)) || !meals.length) return null;
   const start=new Date(state.anchorAt);
   if(!Number.isFinite(start.getTime()) || start>now)return null;
-  let events=0,nextAt=null;
+  let events=0,slotsUsed=0,nextAt=null,nextSlots=0;
   const d=new Date(start.getFullYear(),start.getMonth(),start.getDate());
   const end=new Date(now.getFullYear(),now.getMonth(),now.getDate());
   for(let i=0;i<366 && d<=end;i++,d.setDate(d.getDate()+1)){
@@ -2098,40 +2108,46 @@ function petbankStatus(plan,now=new Date(),state=loadPetbankState()){
     for(const ev of meals){
       const [h,m]=ev.time.split(':').map(Number);
       const at=new Date(yy,mm,dd,h,m,0,0);
-      if(at>start && at<=now)events++;
+      if(at>start && at<=now){events++;slotsUsed+=petbankMealSlots(ev);}
     }
   }
-  const slotsUsed=events*PETBANK_SLOTS_PER_MEAL;
   const initial=Math.max(0,Math.min(15,Number(state.filledSlots)||0));
   const remaining=Math.max(0,initial-slotsUsed);
   const position=((Number(state.anchorSlot)-1+slotsUsed)%16+16)%16+1;
   const refillAt=petbankRefillThreshold(state);
-  // Determine the next scheduled feeder meal, including tomorrow.
-  for(let offset=0;offset<=2 && !nextAt;offset++){
+  // Count only complete upcoming meals, in the order the feeder will serve them.
+  let budget=remaining, fullMeals=0;
+  schedule: for(let offset=0;offset<=15;offset++){
     const day=new Date(now.getFullYear(),now.getMonth(),now.getDate()+offset);
     for(const ev of meals){
       const [h,m]=ev.time.split(':').map(Number);
       const at=new Date(day.getFullYear(),day.getMonth(),day.getDate(),h,m);
-      if(at>now && (!nextAt||at<nextAt))nextAt=at;
+      if(at<=now)continue;
+      const slots=petbankMealSlots(ev);
+      if(!nextAt){nextAt=at;nextSlots=slots;}
+      if(budget<slots)break schedule;
+      budget-=slots;
+      fullMeals++;
     }
   }
-  return {position,remaining,events,slotsUsed,refillAt,warning:remaining<=refillAt,
-    empty:remaining<PETBANK_SLOTS_PER_MEAL,nextAt,meals:meals.length};
+  const empty=nextSlots>remaining;
+  return {position,remaining,events,slotsUsed,refillAt,warning:empty||remaining<=refillAt,
+    empty,nextAt,nextSlots,fullMeals,meals:meals.length};
 }
-function refillPetbank(position,refillAt){
+function refillPetbank(position,refillAt,plan=loadFeedingPlan()){
   if(!confirm(`確定已補滿 15 格乾糧，而且目前轉盤在 ${position} 號？`))return false;
-  savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:15,refillAt,lastCheck:null,slotsPerMeal:PETBANK_SLOTS_PER_MEAL});
+  savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:15,refillAt,lastCheck:null,planKey:petbankPlanKey(petbankMeals(plan))});
   return true;
 }
 function petbankHomeHtml(plan){
   const st=petbankStatus(plan);
   if(!st){
     const old=loadPetbankState();
-    return old?.anchorAt && old.slotsPerMeal!==PETBANK_SLOTS_PER_MEAL && petbankMeals(plan).length
-      ? '<button type="button" class="tag-add-btn edit-feeding-plan-link" style="margin:8px 16px;">🐟 已改為每餐 3 格，請校正轉盤與剩餘格數</button>' : '';
+    return petbankMeals(plan).length && petbankNeedsCalibration(old,petbankMeals(plan))
+      ? '<button type="button" class="tag-add-btn edit-feeding-plan-link" style="margin:8px 16px;">🐟 校正轉盤</button>' : '';
   }
   const text=st.empty?'⚠️ Petbank 已無足夠格數，請補糧':
-    st.warning?`⚠️ Petbank 剩 ${st.remaining} 格（${Math.floor(st.remaining/PETBANK_SLOTS_PER_MEAL)} 餐），請準備補糧`:
+    st.warning?`⚠️ Petbank 剩 ${st.remaining} 格（${st.fullMeals} 餐），請準備補糧`:
     `🐟 目前位置 ${st.position} 號｜剩 ${st.remaining} 格`;
   const next=st.nextAt?`｜下次 ${st.nextAt.toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false})}`:'';
   return `<div style="margin:8px 16px 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.6;box-sizing:border-box;">
@@ -2632,7 +2648,7 @@ function buildRemindersBanner(){
 
   const feederStatus = petbankStatus(loadFeedingPlan());
   const feederReminder = feederStatus && (feederStatus.empty || feederStatus.warning)
-    ? `<button type="button" class="edit-feeding-plan-link" style="display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;padding:3px 0;cursor:pointer;">🐟 小魚餵食器：${feederStatus.empty?'剩餘格數不足一餐，請補糧':`剩 ${feederStatus.remaining} 格（${Math.floor(feederStatus.remaining/PETBANK_SLOTS_PER_MEAL)} 餐），請準備補糧`} ›</button>`
+    ? `<button type="button" class="edit-feeding-plan-link" style="display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;padding:3px 0;cursor:pointer;">🐟 小魚餵食器：${feederStatus.empty?'剩餘格數不足一餐，請補糧':`剩 ${feederStatus.remaining} 格（${feederStatus.fullMeals} 餐），請準備補糧`} ›</button>`
     : '';
   if(todayEvents.length===0 && upcoming.length===0 && overdue.length===0 && missingTodayLines.length===0 && stockAlerts.length===0 && !feederReminder && !hydrationReminder && !lancetReminder && !weightReminder) return '';
   const lines = [];
@@ -8713,7 +8729,9 @@ function showFeedingPlanModal(){
       const state=loadPetbankState();
       const st=petbankStatus(plan);
       const meals=petbankMeals(plan);
-      const needsCalibration=!!state?.anchorAt && state.slotsPerMeal!==PETBANK_SLOTS_PER_MEAL;
+      const planKey=petbankPlanKey(meals);
+      const unsavedSchedule=planKey!==petbankPlanKey(petbankMeals(loadFeedingPlan()));
+      const needsCalibration=petbankNeedsCalibration(state,meals);
       const slot=needsCalibration?'':(st?.position??state?.anchorSlot??1);
       const remain=needsCalibration?'':(st?.remaining??state?.filledSlots??15);
       const savedThreshold=petbankRefillThreshold(state);
@@ -8721,25 +8739,26 @@ function showFeedingPlanModal(){
       const nextLabel=st?.nextAt?st.nextAt.toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
       panel.innerHTML=`
         <strong style="font-size:14px;">Petbank 轉盤核對｜16 格</strong>
-        <div style="font-size:12px;color:var(--ink-soft);margin:5px 0 9px;">每餐前進 ${PETBANK_SLOTS_PER_MEAL} 格；先在上蓋依轉動方向標 1–16，並選定轉盤上的固定辨識點對照。勾選上方由 Petbank 執行的乾糧餐次。</div>
-        ${needsCalibration?'<div style="font-size:12px;color:#B23A48;margin-bottom:8px;">換成每餐 3 格後，請輸入實際轉盤位置及剩餘格數，然後按「校正位置」。校正前不顯示推算結果。</div>':''}
+        <div style="font-size:12px;color:var(--ink-soft);margin:5px 0 9px;">勾選自動餵食的餐次，再選格數。</div>
+        ${needsCalibration?'<div style="font-size:12px;color:#B23A48;margin-bottom:8px;">請輸入轉盤位置及實際剩餘格數，再按「校正位置」。</div>':''}
+        ${unsavedSchedule?'<div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">先儲存計畫，再校正轉盤。</div>':''}
         ${!meals.length?'<div style="font-size:12px;color:#B23A48;margin-bottom:8px;">尚未勾選 Petbank 餵食時段，無法推算位置。</div>':''}
         ${st?`<div style="padding:9px;border-radius:8px;background:var(--paper-raised);font-size:13px;line-height:1.8;">
-          <b>🐟 目前位置：${st.position} 號</b><br>估計剩餘 ${st.remaining}／15 格（${Math.floor(st.remaining/PETBANK_SLOTS_PER_MEAL)} 餐）<br>下次排程：${nextLabel}
+          <b>🐟 目前位置：${st.position} 號</b><br>估計剩餘 ${st.remaining}／15 格（${st.fullMeals} 餐）<br>下次排程：${nextLabel}（${st.nextSlots} 格）
           ${st.warning?`<div style="color:#B23A48;font-weight:700;">${st.empty?'⚠️ 格數不足，下次餵食前必須補糧':'⚠️ 即將需要補糧'}</div>`:''}
         </div>`:'<div style="font-size:12px;margin:7px 0;">先設定起始位置及目前裝有食物的格數。</div>'}
         <label style="display:block;font-size:12px;margin-top:9px;">🐟 實際位置（1–16）</label>
         <input id="petbankObserved" type="number" min="1" max="16" step="1" inputmode="numeric" value="${slot}" style="width:100%;box-sizing:border-box;">
-        <button id="petbankCalibrateBtn" type="button" class="tag-add-btn" style="min-height:44px;width:100%;margin-top:8px;">校正位置</button>
+        <button id="petbankCalibrateBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;width:100%;margin-top:8px;">校正位置</button>
         <div style="border-top:1px solid var(--line);margin:12px 0 9px;"></div>
         <label style="display:block;font-size:12px;">補糧提醒門檻</label>
         <select id="petbankRefillAt" style="width:100%;margin:4px 0 9px;">
-          ${thresholds.map(n=>`<option value="${n}" ${savedThreshold===n?'selected':''}>剩 ${n} 格（${Math.floor(n/PETBANK_SLOTS_PER_MEAL)} 餐）提醒</option>`).join('')}
+          ${thresholds.map(n=>`<option value="${n}" ${savedThreshold===n?'selected':''}>剩 ${n} 格提醒</option>`).join('')}
         </select>
         <label style="display:block;font-size:12px;">目前實際裝有食物的格數</label>
         <input id="petbankFilled" type="number" min="0" max="15" step="1" inputmode="numeric" value="${remain}" style="width:100%;box-sizing:border-box;">
-        <button id="petbankSaveRemainingBtn" type="button" class="tag-add-btn" style="min-height:44px;width:100%;margin-top:8px;">儲存剩餘格數</button>
-        <button id="petbankRefilledBtn" type="button" class="tag-add-btn" style="min-height:48px;width:100%;margin-top:8px;">✓ 已補滿 15 格，重新開始計算</button>
+        <button id="petbankSaveRemainingBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;width:100%;margin-top:8px;">儲存剩餘格數</button>
+        <button id="petbankRefilledBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:48px;width:100%;margin-top:8px;">✓ 已補滿 15 格，重新開始計算</button>
         <div style="font-size:11px;color:var(--ink-soft);margin-top:8px;">修改食物格數後請按「儲存剩餘格數」；位置不符時請按「校正位置」。補滿 15 格才按「已補滿」。跨裝置需完成同步。</div>`;
       const observed=()=>{const v=Number(panel.querySelector('#petbankObserved').value);return Number.isInteger(v)&&v>=1&&v<=16?v:null;};
       const threshold=()=>Number(panel.querySelector('#petbankRefillAt').value)||PETBANK_REFILL_DEFAULT;
@@ -8752,7 +8771,7 @@ function showFeedingPlanModal(){
       function calibrate(){
         const v=observed(),f=filled();
         if(v===null||f===null){alert('請確認格號 1–16、剩餘格數 0–15。');return;}
-        const next={anchorAt:new Date().toISOString(),anchorSlot:v,filledSlots:f,refillAt:threshold(),lastCheck:null,slotsPerMeal:PETBANK_SLOTS_PER_MEAL};
+        const next={anchorAt:new Date().toISOString(),anchorSlot:v,filledSlots:f,refillAt:threshold(),lastCheck:null,planKey};
         savePetbankState(next);renderPetbankPanel();window.render();
       }
       panel.querySelector('#petbankCalibrateBtn').onclick=calibrate;
@@ -8762,13 +8781,13 @@ function showFeedingPlanModal(){
         const current=petbankStatus(plan);
         const position=current?current.position:observed();
         if(position===null){alert('請先設定實際位置（1–16）。');return;}
-        savePetbankState({...loadPetbankState(),anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:f,refillAt:threshold(),slotsPerMeal:PETBANK_SLOTS_PER_MEAL});
+        savePetbankState({...loadPetbankState(),anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:f,refillAt:threshold(),planKey});
         renderPetbankPanel();window.render();
       };
       panel.querySelector('#petbankRefilledBtn').onclick=()=>{
         const position=observed();
         if(position===null){alert('請確認實際位置為 1–16 號。');return;}
-        if(refillPetbank(position,threshold())){renderPetbankPanel();window.render();}
+        if(refillPetbank(position,threshold(),plan)){renderPetbankPanel();window.render();}
       };
     }
     renderPetbankPanel();
@@ -8788,17 +8807,23 @@ function showFeedingPlanModal(){
           ${brands.map(b=>`<option value="${escapeHtml(b)}"${b===ev.brand?' selected':''}>${escapeHtml(b)}</option>`).join('')}
         </select>
         <input type="text" inputmode="decimal" class="fp-amount" value="${ev.amount!=null?ev.amount:''}" placeholder="${unit}" style="width:54px;">
-        <label style="display:flex;align-items:center;gap:5px;font-size:12px;width:100%;margin:1px 0 0;">
-          <input type="checkbox" class="fp-petbank" ${ev.feeder?'checked':''} ${ev.type!=='乾糧'?'disabled':''} style="width:18px;height:18px;margin:0;">Petbank 自動餵食（每次轉 ${PETBANK_SLOTS_PER_MEAL} 格）
-        </label>
+        <div style="display:flex;align-items:center;gap:5px;font-size:12px;width:100%;margin:1px 0 0;">
+          <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" class="fp-petbank" ${ev.feeder?'checked':''} ${ev.type!=='乾糧'?'disabled':''} style="width:18px;height:18px;margin:0;">Petbank 自動餵食</label>
+          <select class="fp-petbank-slots" aria-label="餵食格數" ${ev.type==='乾糧'&&ev.feeder?'':'disabled hidden'} style="margin-left:5px;min-height:30px;">
+            ${Array.from({length:15},(_,i)=>i+1).map(n=>`<option value="${n}" ${n===petbankMealSlots(ev)?'selected':''}>${n} 格</option>`).join('')}
+          </select>
+        </div>
         <button type="button" class="fp-remove" style="background:none;border:none;color:var(--ink-soft);font-size:16px;cursor:pointer;">✕</button>
       `;
       rowsEl.appendChild(row);
       const timeInput = row.querySelector('.fp-time');
       timeInput.addEventListener('focus', ()=>{ timeInput.select(); });
       timeInput.addEventListener('input', e=>{ autoFormatTimeInput(e.target); ev.time = e.target.value.trim(); });
+      timeInput.addEventListener('change', renderPetbankPanel);
       row.querySelector('.fp-type').addEventListener('change', e=>{ ev.type = e.target.value; ev.brand = ''; if(ev.type!=='乾糧')ev.feeder=false; render(); });
-      row.querySelector('.fp-petbank').addEventListener('change', e=>{ev.feeder=e.target.checked; renderPetbankPanel();});
+      const slotSelect=row.querySelector('.fp-petbank-slots');
+      row.querySelector('.fp-petbank').addEventListener('change', e=>{ev.feeder=e.target.checked;slotSelect.disabled=!ev.feeder;slotSelect.hidden=!ev.feeder;renderPetbankPanel();});
+      slotSelect.addEventListener('change',()=>{ev.feederSlots=Number(slotSelect.value);renderPetbankPanel();});
       row.querySelector('.fp-brand').addEventListener('change', e=>{ ev.brand = e.target.value; refreshTotalOnly(); });
       row.querySelector('.fp-amount').addEventListener('input', e=>{ ev.amount = e.target.value.trim(); refreshTotalOnly(); });
       row.querySelector('.fp-remove').addEventListener('click', ()=>{ plan.splice(i,1); render(); });
@@ -8808,7 +8833,7 @@ function showFeedingPlanModal(){
       render();
     });
     document.getElementById('saveFeedingPlanBtn').addEventListener('click', ()=>{
-      const cleaned = plan.filter(ev=>ev.time && ev.type && ev.brand && ev.amount).sort((a,b)=>a.time.localeCompare(b.time));
+      const cleaned = plan.filter(ev=>ev.time && ev.type && ev.brand && ev.amount).map(ev=>ev.feeder===true&&ev.type==='乾糧'?{...ev,feederSlots:petbankMealSlots(ev)}:ev).sort((a,b)=>a.time.localeCompare(b.time));
       saveFeedingPlan(cleaned);
       window.render();
       close();
