@@ -2148,12 +2148,12 @@ function petbankReminderHtml(plan,now=new Date(),state=loadPetbankState()){
     : hasMeals?'校正轉盤':'設定自動餵食時段';
   return `<button type="button" class="edit-feeding-plan-link" style="display:block;width:100%;min-height:44px;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;padding:3px 0;cursor:pointer;">🐟 小魚餵食器：${label} ›</button>`;
 }
-function petbankDailyPlanHtml(plan){
+function petbankKcalPlanHtml(plan){
   const st=petbankStatus(plan);
   if(!st && !petbankMeals(plan).length)return '';
   const actionStyle='border:0;background:none;color:var(--ink);font:inherit;text-decoration:underline;min-height:44px;padding:0 8px;cursor:pointer;';
-  if(!st)return `<div class="planned-meal-petbank" style="font-size:12px;"><button type="button" class="edit-feeding-plan-link" style="${actionStyle}">🐟 校正轉盤</button></div>`;
-  return `<div class="planned-meal-petbank" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 6px;color:var(--ink);font-size:12px;">
+  if(!st)return `<div class="kcal-plan-petbank" style="font-size:12px;"><button type="button" class="edit-feeding-plan-link" style="${actionStyle}">🐟 校正轉盤</button></div>`;
+  return `<div class="kcal-plan-petbank" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 6px;color:var(--ink);font-size:12px;">
     <span title="依排程推算">🐟 現在在 ${st.position} 格</span><span aria-hidden="true">｜</span><button type="button" id="homePetbankRefilledBtn" style="${actionStyle}">補滿</button>
   </div>`;
 }
@@ -2369,15 +2369,16 @@ function computeExpectedKcalSoFar(dailyTarget){
 }
 function buildKcalProgressHtml(day, dateStr){
   const plan = loadFeedingPlan();
+  const isToday = !dateStr || dateStr===todayStr();
+  const rotor = isToday ? petbankKcalPlanHtml(plan) : '';
+  const rotorOnly = rotor ? `<div class="kcal-progress"><div class="kcal-bar-label">🔥 熱量計畫</div>${rotor}</div>` : '';
   const target = plan.length>0 ? feedingPlanTotalKcal(plan).total : loadDailyKcalTarget();
-  if(!target || target<=0) return '';
-  if(!day.food || day.food.length===0) return ''; // nothing logged that day — nothing to report
+  if(!target || target<=0 || !day.food?.length) return rotorOnly;
   const {totalKcal, anyKnown, missingBrands} = computeFoodKcalSoFar(day);
-  if(!anyKnown) return `<div class="kcal-progress">🔥 尚未設定任何品牌的熱量密度，無法估算熱量進度（可到「工具」→「熱量設定」填寫）</div>`;
+  if(!anyKnown) return `<div class="kcal-progress">🔥 尚未設定任何品牌的熱量密度，無法估算熱量進度（可到「工具」→「熱量設定」填寫）${rotor}</div>`;
   const missingWarningHtml = missingBrands.length>0
     ? `<div style="font-size:11px;color:#B23A48;margin-bottom:6px;">⚠️ ${missingBrands.map(escapeHtml).join('、')} 還沒設定熱量密度，這部分吃的量沒有算進下面的總量，實際吃的可能比顯示的更多</div>`
     : '';
-  const isToday = !dateStr || dateStr===todayStr();
   if(!isToday){
     // Past, complete day: just compare the day's total against the daily
     // target — there's no "expected so far" concept once the day is over.
@@ -2459,6 +2460,7 @@ function buildKcalProgressHtml(day, dateStr){
     ${missingWarningHtml}
     <div class="kcal-bar-label">🔥 熱量進度：${totalKcal.toFixed(1)} / ${target.toFixed(1)} kcal${plan.length>0?'（照餵食計畫）':''}</div>
     <div style="margin:-4px 0 6px;"><button type="button" class="edit-feeding-plan-link" style="background:none;border:none;color:var(--ink-soft);font-size:11px;text-decoration:underline;cursor:pointer;padding:0;">${plan.length>0?'編輯餵食計畫':'設定餵食計畫'}</button></div>
+    ${rotor}
     <div class="kcal-bar-track">
       <div class="kcal-bar-fill${isOver?' over':''}" style="width:${fillPct}%;"></div>
       ${feedingPlanMarkersHtml}
@@ -2488,11 +2490,10 @@ function plannedMealItems(dateStr, day){
   }).filter(Boolean);
 }
 function buildPlannedMealHtml(dateStr, day){
-  const rotor=dateStr===todayStr()?petbankDailyPlanHtml(loadFeedingPlan()):'';
-  const meals=isDayLocked(dateStr)?[]:plannedMealItems(dateStr,day);
-  if(!meals.length && !rotor) return '';
+  if(isDayLocked(dateStr)) return '';
+  const meals=plannedMealItems(dateStr,day);
+  if(!meals.length) return '';
   return `<div class="planned-meals" style="margin:5px 0 9px;">
-    ${rotor}
     ${meals.map(({key,ev,note})=>`<div class="planned-meal-row" data-date="${escapeHtml(dateStr)}" data-key="${escapeHtml(key)}"
       style="display:flex;align-items:center;gap:8px;padding:9px 10px;margin:4px 0;border-radius:9px;background:var(--paper-raised);border:1px dashed var(--line);color:var(--ink-soft);font-size:12px;">
       <span>◷ ${escapeHtml(ev.time)}　${escapeHtml(note)}</span>
