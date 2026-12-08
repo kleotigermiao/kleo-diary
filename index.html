@@ -2139,14 +2139,19 @@ function refillPetbank(position,refillAt,plan=loadFeedingPlan()){
   savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:15,refillAt,lastCheck:null,planKey:petbankPlanKey(petbankMeals(plan))});
   return true;
 }
+function petbankReminderHtml(plan,now=new Date(),state=loadPetbankState()){
+  const hasMeals=petbankMeals(plan).length>0;
+  if(!hasMeals && !state?.anchorAt)return '';
+  const st=petbankStatus(plan,now,state);
+  const label=st
+    ? `剩 ${st.remaining} 格（${st.fullMeals} 餐）${st.empty?'，下次餵食前請補糧':st.warning?'，請準備補糧':''}`
+    : hasMeals?'校正轉盤':'設定自動餵食時段';
+  return `<button type="button" class="edit-feeding-plan-link" style="display:block;width:100%;min-height:44px;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;padding:3px 0;cursor:pointer;">🐟 小魚餵食器：${label} ›</button>`;
+}
 function petbankHomeHtml(plan){
   const st=petbankStatus(plan);
-  if(!st){
-    const old=loadPetbankState();
-    return petbankMeals(plan).length && petbankNeedsCalibration(old,petbankMeals(plan))
-      ? '<button type="button" class="tag-add-btn edit-feeding-plan-link" style="margin:8px 16px;">🐟 校正轉盤</button>' : '';
-  }
-  const text=st.empty?'⚠️ Petbank 已無足夠格數，請補糧':
+  if(!st)return '';
+  const text=st.empty?`⚠️ Petbank 剩 ${st.remaining} 格，下次餵食前請補糧`:
     st.warning?`⚠️ Petbank 剩 ${st.remaining} 格（${st.fullMeals} 餐），請準備補糧`:
     `🐟 目前位置 ${st.position} 號｜剩 ${st.remaining} 格`;
   const next=st.nextAt?`｜下次 ${st.nextAt.toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false})}`:'';
@@ -2646,10 +2651,7 @@ function buildRemindersBanner(){
   const lancetDue=(Number(supplies.lancets.testsSinceChange)||0)>=(Number(supplies.lancets.changeThreshold)||SUPPLIES_DEFAULTS.lancets.changeThreshold);
   const lancetReminder=lancetDue?`<div style="padding:5px 0;font-size:12.5px;color:#A62936;">🔴 採血針已測 ${Number(supplies.lancets.testsSinceChange)||0} 次，該換針了 <button type="button" class="tag-add-btn" id="homeLancetChangedBtn" style="min-height:44px;margin-left:6px;">✅ 已更換採血針</button></div>`:'';
 
-  const feederStatus = petbankStatus(loadFeedingPlan());
-  const feederReminder = feederStatus && (feederStatus.empty || feederStatus.warning)
-    ? `<button type="button" class="edit-feeding-plan-link" style="display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;padding:3px 0;cursor:pointer;">🐟 小魚餵食器：${feederStatus.empty?'剩餘格數不足一餐，請補糧':`剩 ${feederStatus.remaining} 格（${feederStatus.fullMeals} 餐），請準備補糧`} ›</button>`
-    : '';
+  const feederReminder = petbankReminderHtml(loadFeedingPlan());
   if(todayEvents.length===0 && upcoming.length===0 && overdue.length===0 && missingTodayLines.length===0 && stockAlerts.length===0 && !feederReminder && !hydrationReminder && !lancetReminder && !weightReminder) return '';
   const lines = [];
   if(feederReminder) lines.push(feederReminder);
