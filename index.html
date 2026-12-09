@@ -1350,7 +1350,7 @@ function save(extraContext){
   }
 }
 let savedToastTimer = null;
-function showSavedToast(){
+function showSavedToast(message){
   let toast = document.getElementById('savedToast');
   if(!toast){
     toast = document.createElement('div');
@@ -1358,7 +1358,7 @@ function showSavedToast(){
     toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper-raised);padding:8px 18px;border-radius:20px;font-size:12.5px;font-family:\'IBM Plex Mono\',monospace;z-index:300;opacity:0;transition:opacity .2s;pointer-events:none;';
     document.body.appendChild(toast);
   }
-  toast.textContent = '✓ 已儲存到本機';
+  toast.textContent = typeof message==='string'?message:'✓ 已儲存到本機';
   toast.style.opacity = '1';
   clearTimeout(savedToastTimer);
   savedToastTimer = setTimeout(()=>{ toast.style.opacity = '0'; }, 1400);
@@ -2148,11 +2148,57 @@ function petbankStatus(plan,now=new Date(),state=loadPetbankState()){
   return {position,remaining,events,slotsUsed,refillAt,warning:empty||remaining<=refillAt,
     empty,nextAt,nextSlots,fullMeals,meals:meals.length};
 }
-function fillPetbankToCapacity(plan){
-  const current=petbankStatus(plan);
-  if(!current)return false;
-  savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:current.position,filledSlots:15,refillAt:current.refillAt,lastCheck:null,planKey:petbankPlanKey(petbankMeals(plan))});
-  return true;
+function fillPetbankToCapacity(plan,observedPosition){
+  const meals=petbankMeals(plan);
+  const state=loadPetbankState();
+  const position=observedPosition??petbankStatus(plan)?.position;
+  if(!meals.length||!Number.isInteger(position)||position<1||position>16)return false;
+  try{
+    savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:15,refillAt:petbankRefillThreshold(state),lastCheck:null,planKey:petbankPlanKey(meals)});
+    return true;
+  }catch(e){
+    alert('補滿記錄沒有存成功，請確認裝置儲存空間後再試一次。');
+    return false;
+  }
+}
+function handlePetbankRefill(plan,onDone,onNoSchedule){
+  const done=()=>{onDone();showSavedToast('✓ 已記錄補滿 15 格');};
+  if(petbankStatus(plan)){
+    if(fillPetbankToCapacity(plan))done();
+    return;
+  }
+  if(!petbankMeals(plan).length){
+    alert('還沒設定自動餵食餐次。請先到餵食計畫勾選自動餵食，再記錄補滿。');
+    if(onNoSchedule)onNoSchedule();
+    return;
+  }
+  if(document.getElementById('petbankRefillPrompt'))return;
+  const overlay=document.createElement('div');
+  overlay.id='petbankRefillPrompt';
+  overlay.style.cssText='position:fixed;inset:0;z-index:280;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:18px;';
+  overlay.innerHTML=`<form role="dialog" aria-modal="true" aria-labelledby="petbankRefillTitle" style="width:100%;max-width:340px;box-sizing:border-box;background:var(--paper);color:var(--ink);border-radius:12px;padding:16px;">
+    <h3 id="petbankRefillTitle" style="margin:0 0 8px;">補滿 15 格</h3>
+    <label for="petbankRefillPosition" style="margin:0 0 6px;">轉盤現在實際在第幾格？（1–16）</label>
+    <input id="petbankRefillPosition" type="number" inputmode="numeric" min="1" max="16" step="1" required style="width:100%;box-sizing:border-box;">
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+      <button id="petbankRefillCancel" type="button" class="sync-btn" style="min-height:44px;">取消</button>
+      <button type="submit" class="tag-add-btn" style="min-height:44px;">確認補滿</button>
+    </div>
+  </form>`;
+  document.body.appendChild(overlay);
+  const field=overlay.querySelector('input');
+  const priorFocus=document.activeElement;
+  function close(){overlay.remove();if(priorFocus?.isConnected)priorFocus.focus();}
+  overlay.querySelector('#petbankRefillCancel').onclick=close;
+  overlay.addEventListener('click',e=>{if(e.target===overlay)close();});
+  overlay.addEventListener('keydown',e=>{if(e.key==='Escape')close();});
+  overlay.querySelector('form').addEventListener('submit',e=>{
+    e.preventDefault();
+    const slot=Number(field.value);
+    if(!Number.isInteger(slot)||slot<1||slot>16){field.reportValidity();return;}
+    if(fillPetbankToCapacity(plan,slot)){close();done();}
+  });
+  field.focus();
 }
 function homePetbankQuickHtml(plan){
   const state=loadPetbankState();
@@ -2164,7 +2210,7 @@ function homePetbankQuickHtml(plan){
     <span>🐟 現在第 ${current?.position??'—'} 格</span><span aria-hidden="true"></span>
     <span>剩 ${current?.remaining??'—'} 格</span><span aria-hidden="true"></span>
     <span${next?` title="${escapeHtml(next.toLocaleString('zh-TW'))}"`:''}>下次 ${nextTime}</span><span aria-hidden="true"></span>
-    <button id="homePetbankQuickRefill" type="button" ${current?'':'disabled'}>補滿 15 格</button>
+    <button id="homePetbankQuickRefill" type="button">補滿 15 格</button>
   </div>`;
 }
 
@@ -2809,7 +2855,7 @@ function render(){
   drawDayCurve();
 
   main.querySelector('#homePetbankQuickRefill')?.addEventListener('click',()=>{
-    if(fillPetbankToCapacity(loadFeedingPlan())){render();showSavedToast();}
+    handlePetbankRefill(loadFeedingPlan(),render,showFeedingPlanModal);
   });
   main.querySelector('#homeLancetChangedBtn')?.addEventListener('click',recordLancetReplacement);
   main.querySelectorAll('.reminder-line').forEach(line=>{
@@ -8817,7 +8863,7 @@ function showFeedingPlanModal(){
           <span style="${summaryTextStyle}">下次 ${nextLabel}</span>
         </div>
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
-          <button id="petbankRefilledBtn" type="button" ${!st||unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;padding:0 8px;">補滿 15 格</button>
+          <button id="petbankRefilledBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;padding:0 8px;">補滿 15 格</button>
           <button id="petbankDetailsToggle" type="button" class="edit-feeding-plan-link" aria-controls="petbankDetails" aria-expanded="${petbankDetailsOpen}" style="min-height:44px;border:0;background:none;color:var(--ink);text-decoration:underline;font-size:12px;cursor:pointer;">核對轉盤</button>
         </div>
         ${unsavedSchedule?'<div style="font-size:12px;color:var(--ink-soft);margin-bottom:7px;">先儲存計畫，再校正轉盤。</div>':''}
@@ -8867,8 +8913,8 @@ function showFeedingPlanModal(){
         renderPetbankPanel();window.render();
       };
       panel.querySelector('#petbankRefilledBtn').onclick=()=>{
-        if(unsavedSchedule||!fillPetbankToCapacity(plan))return;
-        renderPetbankPanel();window.render();showSavedToast();
+        if(unsavedSchedule)return;
+        handlePetbankRefill(plan,()=>{renderPetbankPanel();window.render();});
       };
     }
     renderPetbankPanel();
