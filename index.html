@@ -316,6 +316,32 @@ main{max-width:640px;margin:0 auto;padding:14px 16px 0;}
   margin:10px 16px 0;padding:9px 12px;border-radius:8px;
   background:#00000005;font-size:12px;color:var(--ink);
 }
+.fp-main,.fp-column-labels{
+  display:grid;grid-template-columns:minmax(52px,.9fr) minmax(60px,1fr) minmax(58px,.9fr) 40px;
+  align-items:center;gap:5px;
+}
+.fp-column-labels{color:var(--ink-soft);font-size:11px;margin:10px 0 1px;}
+.feeding-plan-row{padding:7px 0;border-bottom:1px solid var(--line);}
+.fp-detail{display:flex;gap:5px;align-items:center;margin-top:4px;}
+.feeding-plan-row .fp-time,.feeding-plan-row .fp-type,.feeding-plan-row .fp-brand,
+.feeding-plan-row .fp-amount,.feeding-plan-row .fp-petbank-slots{
+  box-sizing:border-box;min-width:0;width:100%;min-height:38px;margin:0;padding:4px 6px;font-size:16px;
+}
+.fp-amount-wrap{position:relative;min-width:0;}
+.feeding-plan-row .fp-amount-wrap .fp-amount{padding-right:20px;}
+.fp-unit{position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:11px;color:var(--ink-soft);pointer-events:none;}
+.feeding-plan-row .fp-brand{flex:1;}
+.feeding-plan-row .fp-petbank-slots{width:56px;flex:0 0 56px;}
+.feeding-plan-row .fp-petbank-slots[hidden]{display:none;}
+.feeding-plan-row .fp-auto-label{
+  display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex:none;min-height:38px;
+  margin:0;font-size:11px;letter-spacing:normal;color:var(--ink);
+}
+.feeding-plan-row .fp-petbank{width:16px;height:16px;margin:0;}
+.feeding-plan-row .fp-remove{
+  min-height:40px;width:40px;border:none;background:none;color:var(--ink-soft);
+  font-size:16px;cursor:pointer;
+}
 .home-petbank-quick{
   display:flex;flex-wrap:wrap;align-items:center;column-gap:3px;
   margin:0 16px;padding:0 4px;color:var(--ink);font-size:12px;line-height:1.25;
@@ -8826,6 +8852,7 @@ function showFeedingPlanModal(){
       <p style="margin:0 0 12px;font-size:12px;color:var(--ink-soft);">設定固定的每日餵食時間表，熱量進度會照這個時間表計算「目前該吃到多少」，餐點數量不限。</p>
       <div id="petbankPanel" style="margin:0 0 12px;padding:7px 9px 0;border:1px solid var(--line);border-radius:8px;"></div>
       ${hydrationRoutineSummaryHtml()}
+      ${plan.length?'<div class="fp-column-labels" aria-hidden="true"><span>時間</span><span>種類</span><span>份量</span><span></span></div>':''}
       <div id="feedingPlanRows"></div>
       <button type="button" id="addFeedingPlanRowBtn" class="tag-add-btn" style="width:100%;margin-top:8px;">+ 新增餐點</button>
       <div id="feedingPlanTotalBox" style="margin-top:14px;padding:10px;border-radius:8px;background:var(--paper-raised);font-size:13px;">
@@ -8922,25 +8949,27 @@ function showFeedingPlanModal(){
       const brands = ev.type ? loadFoodBrands(ev.type) : [];
       const unit = ev.type ? foodTypeUnit(ev.type) : 'g';
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap;';
+      row.className='feeding-plan-row';
       row.innerHTML = `
-        <input type="text" class="fp-time" value="${escapeHtml(ev.time||'')}" placeholder="HH:MM" style="width:68px;box-sizing:border-box;">
-        <select class="fp-type" style="width:78px;">
-          <option value="">類型</option>
-          ${types.map(t=>`<option value="${escapeHtml(t)}"${t===ev.type?' selected':''}>${escapeHtml(t)}</option>`).join('')}
-        </select>
-        <select class="fp-brand" style="width:110px;">
-          <option value="">品牌</option>
-          ${brands.map(b=>`<option value="${escapeHtml(b)}"${b===ev.brand?' selected':''}>${escapeHtml(b)}</option>`).join('')}
-        </select>
-        <input type="text" inputmode="decimal" class="fp-amount" value="${ev.amount!=null?ev.amount:''}" placeholder="${unit}" style="width:54px;">
-        <div style="display:flex;align-items:center;gap:5px;font-size:12px;width:100%;margin:1px 0 0;">
-          <label style="display:flex;align-items:center;gap:5px;"><input type="checkbox" class="fp-petbank" ${ev.feeder?'checked':''} ${ev.type!=='乾糧'?'disabled':''} style="width:18px;height:18px;margin:0;">Petbank 自動餵食</label>
-          <select class="fp-petbank-slots" aria-label="餵食格數" ${ev.type==='乾糧'&&ev.feeder?'':'disabled hidden'} style="margin-left:5px;min-height:30px;">
+        <div class="fp-main">
+          <input type="text" inputmode="numeric" class="fp-time" aria-label="時間" value="${escapeHtml(ev.time||'')}" placeholder="HH:MM">
+          <select class="fp-type" aria-label="種類">
+            <option value="">種類</option>
+            ${types.map(t=>`<option value="${escapeHtml(t)}" ${t===ev.type?'selected':''}>${escapeHtml(t)}</option>`).join('')}
+          </select>
+          <div class="fp-amount-wrap"><input type="text" inputmode="decimal" class="fp-amount" aria-label="份量（${escapeHtml(unit)}）" value="${escapeHtml(String(ev.amount??''))}"><span class="fp-unit" aria-hidden="true">${escapeHtml(unit)}</span></div>
+          <button type="button" class="fp-remove" aria-label="刪除此餐">✕</button>
+        </div>
+        <div class="fp-detail">
+          <select class="fp-brand" aria-label="品項">
+            <option value="">品項</option>
+            ${brands.map(b=>`<option value="${escapeHtml(b)}" ${b===ev.brand?'selected':''}>${escapeHtml(b)}</option>`).join('')}
+          </select>
+          <label class="fp-auto-label"><input type="checkbox" class="fp-petbank" ${ev.feeder?'checked':''} ${ev.type!=='乾糧'?'disabled':''}>自動餵食</label>
+          <select class="fp-petbank-slots" aria-label="餵食格數" ${ev.type==='乾糧'&&ev.feeder?'':'disabled hidden'}>
             ${Array.from({length:15},(_,i)=>i+1).map(n=>`<option value="${n}" ${n===petbankMealSlots(ev)?'selected':''}>${n} 格</option>`).join('')}
           </select>
         </div>
-        <button type="button" class="fp-remove" style="background:none;border:none;color:var(--ink-soft);font-size:16px;cursor:pointer;">✕</button>
       `;
       rowsEl.appendChild(row);
       const timeInput = row.querySelector('.fp-time');
