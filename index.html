@@ -7061,6 +7061,18 @@ const SUPPLY_STOCK_KEYS = ['strips','petTestStrips','urinalysisStrips','needles'
 function supplyKeys(){return [...SUPPLY_STOCK_KEYS,...Object.keys((supplies&&supplies.customItems)||{})];}
 function supplyMeta(key){return SUPPLY_META[key]||{label:(supplies.customItems[key]||{}).label||key,unit:(supplies.customItems[key]||{}).unit||'個',threshold:Number.isFinite(Number((supplies.customItems[key]||{}).threshold))?Number(supplies.customItems[key].threshold):30};}
 function supplySettings(key){return (supplies.itemSettings||{})[key]||{};}
+const DEFAULT_SUPPLY_FORECAST_DAYS=182;
+function validSupplyForecastDays(n){return Number.isInteger(n)&&n>=1&&n<=3650;}
+function supplyForecastDays(key){
+  const n=supplySettings(key).forecastDays;
+  return validSupplyForecastDays(n)?n:DEFAULT_SUPPLY_FORECAST_DAYS;
+}
+function supplyForecastRate(key,rates){
+  if(!key.startsWith('custom_'))return rates[key]||0;
+  const n=Number(supplySettings(key).manualDailyRate);
+  return Number.isFinite(n)&&n>0?n:0;
+}
+function supplyForecastWarns(key,stock,rate){return rate>0 && stock/rate<supplyForecastDays(key);}
 function supplyIsArchived(key){return supplySettings(key).archived===true;}
 function supplyReminds(key){return supplySettings(key).remind!==false;}
 function supplyItem(key){return SUPPLY_STOCK_KEYS.includes(key)?supplies[key]:supplies.customItems[key];}
@@ -7109,7 +7121,19 @@ function mergeSupplyStates(local, remote){
   const customKeys=new Set([...Object.keys(a.customItems||{}),...Object.keys(b.customItems||{})]);
   customKeys.forEach(k=>{const x=a.customItems[k],y=b.customItems[k];merged.customItems[k]=!x?y:!y?x:(Number(x.lastModifiedAt)||0)>=(Number(y.lastModifiedAt)||0)?x:y;});
   merged.itemSettings={};
-  new Set([...Object.keys(a.itemSettings||{}),...Object.keys(b.itemSettings||{})]).forEach(k=>{const x=a.itemSettings[k],y=b.itemSettings[k];merged.itemSettings[k]=!x?y:!y?x:(Number(x.updatedAt)||0)>=(Number(y.updatedAt)||0)?x:y;});
+
+  new Set([...Object.keys(a.itemSettings||{}),...Object.keys(b.itemSettings||{})]).forEach(k=>{
+    const x=a.itemSettings[k]||{},y=b.itemSettings[k]||{};
+    const latest=(Number(x.updatedAt)||0)>=(Number(y.updatedAt)||0)?x:y;
+    const item={...latest};
+    // A stock/reminder edit on a device with an older setting must not revert the forecast.
+    ['forecastDays','manualDailyRate'].forEach(field=>{
+      const ts=field+'UpdatedAt';
+      const from=(Number(x[ts])||0)>=(Number(y[ts])||0)?x:y;
+      if(Number(from[ts])>0){item[field]=from[field];item[ts]=from[ts];}
+    });
+    merged.itemSettings[k]=item;
+  });
   const byId=new Map();
   [...(b.stockAudit||[]),...(a.stockAudit||[])].forEach(e=>{if(e&&e.id)byId.set(e.id,e);});
   merged.stockAudit=Array.from(byId.values()).sort((x,y)=>(x.at||0)-(y.at||0)).slice(-120);
@@ -7302,18 +7326,18 @@ function supplyAlerts(){
   supplyKeys().forEach(key=>{
     if(supplyIsArchived(key)||!supplyReminds(key))return;
     const stock=Number(supplyItem(key).stock)||0;
-    const rate=rates[key]||0;
+    const rate=supplyForecastRate(key,rates);
     const days=rate>0?Math.floor(stock/rate):null;
     const meta=supplyMeta(key);
     if(supplies.stockReview && supplies.stockReview[key]){
       alerts.push('⚠️ '+meta.label+'：多裝置庫存數字不一致，請盤點並用「修正為」確認');
     }
     // Purchase reminders must remain visible even when a sync review is pending.
-    if(days!==null && days<=meta.threshold){
-      alerts.push((key.startsWith('custom_')?'🛒 ':'🔴 ')+meta.label+'：剩 '+stock+' '+meta.unit+'，約 '+days+' 天用完，請儘快補貨');
-    } else if(!key.startsWith('custom_') && rate>0 && stock/rate<182){
-      alerts.push('🟡 '+meta.label+'：剩 '+stock+' '+meta.unit+'，約 '+days+' 天用完；不足 6 個月，請準備採購');
-    } else if(key.startsWith('custom_') && stock<=meta.threshold){
+
+    if(supplyForecastWarns(key,stock,rate)){
+      const urgent=!key.startsWith('custom_')&&days<=meta.threshold;
+      alerts.push((urgent?'🔴 ':'🟡 ')+meta.label+'：剩 '+stock+' '+meta.unit+'，約 '+days+' 天用完；'+(urgent?'請儘快補貨':'請準備採購'));
+    } else if(key.startsWith('custom_') && !rate && stock<=meta.threshold){
       alerts.push('🛒 '+meta.label+'：剩 '+stock+' '+meta.unit+'，已達提醒門檻 '+meta.threshold+' '+meta.unit);
     }
   });
@@ -7326,30 +7350,30 @@ function renderSupplies(){
   const needlesRate = rates.needles;
   const stripsDaysLeft = stripsRate>0 ? Math.floor(supplies.strips.stock/stripsRate) : null;
   const needlesDaysLeft = needlesRate>0 ? Math.floor(supplies.needles.stock/needlesRate) : null;
-  const WARN_THRESHOLD = {strips: 90, petTestStrips:90, urinalysisStrips:90, needles: 90, lancets: 90};
-  const SIX_MONTHS_DAYS = 182;
   const PACKAGE_SIZE = {strips: 50, needles: 10, lancets: 50};
   const PACKAGE_UNIT = {strips: '罐', needles: '包', lancets: '盒'};
-  function sixMonthBuyHtml(key, dailyRate){
-    if(!dailyRate || dailyRate<=0){
-      return `<div class="supply-buy" style="color:var(--ink-soft);">用量資料還不夠，暫時無法估算未來6個月需要買多少</div>`;
-    }
-    const neededTotal = dailyRate * SIX_MONTHS_DAYS;
-    const stockUnit=SUPPLY_META[key].unit;
-    const shortfall = Math.max(0, neededTotal - supplies[key].stock);
-    const size = PACKAGE_SIZE[key];
-    const unit = PACKAGE_UNIT[key];
-    if(!size||!unit)return '';
-    if(shortfall<=0){
-      return `<div class="supply-buy">未來6個月預估用量約 ${Math.round(neededTotal)} ${stockUnit}，目前庫存夠用，暫時不用買。</div>`;
-    }
-    const packagesToBuy = Math.ceil(shortfall/size);
-    return `<div class="supply-buy">未來6個月預估用量約 ${Math.round(neededTotal)} ${stockUnit}，庫存還差 ${Math.round(shortfall)} ${stockUnit} → 建議買 <b>${packagesToBuy}</b> ${unit}（每${unit} ${size}個）</div>`;
+  function supplyForecastHtml(key,dailyRate){
+    const days=supplyForecastDays(key), meta=supplyMeta(key);
+    const manual=key.startsWith('custom_');
+    const label=escapeHtml(meta.label),unit=escapeHtml(meta.unit);
+    const inputs=`<div class="supply-days" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <label style="margin:0;">提前採購：<input type="number" min="1" max="3650" step="1" inputmode="numeric" class="supply-forecast-days" aria-label="${label}提前採購天數" data-key="${key}" value="${days}" style="width:70px;"> 天</label>
+      ${manual?`<label style="margin:0;">每天用量：<input type="number" min="0" step="any" inputmode="decimal" class="supply-manual-rate" aria-label="${label}每天用量" data-key="${key}" value="${supplyForecastRate(key,rates)||''}" style="width:70px;"> ${unit}</label>`:''}
+    </div>`;
+    if(!dailyRate) return inputs+`<div class="supply-buy">${manual?'填入每天用量後可估算。':'用量資料還不夠，暫時無法估算。'}</div>`;
+    const neededTotal=dailyRate*days;
+    const stock=Number(supplyItem(key).stock)||0;
+    const shortfall=Math.max(0,neededTotal-stock);
+    const summary=`未來 ${days} 天預估用量約 ${Math.ceil(neededTotal)} ${unit}`;
+    if(!supplyForecastWarns(key,stock,dailyRate))return inputs+`<div class="supply-buy">${summary}，目前庫存夠用。</div>`;
+    const size=PACKAGE_SIZE[key],pack=PACKAGE_UNIT[key];
+    const buy=size&&pack?`，建議買 <b>${Math.ceil(shortfall/size)}</b> ${pack}`:'';
+    return inputs+`<div class="supply-buy">${summary}，還差 ${Math.ceil(shortfall)} ${unit}${buy}。</div>`;
   }
   function supplyCard(key, label, icon, daysLeft, dailyRate){
     const s = supplyItem(key);
     const meta=supplyMeta(key);
-    const warn = daysLeft!=null && daysLeft <= (WARN_THRESHOLD[key]??meta.threshold);
+    const warn=supplyForecastWarns(key,Number(s.stock)||0,dailyRate);
     const review = !!(supplies.stockReview && supplies.stockReview[key]);
     const lastStockChange=[...(supplies.stockAudit||[])].reverse().find(e=>e.key===key&&
       (e.reason==='盤點修正'||Number(e.before)!==Number(e.after)));
@@ -7361,12 +7385,12 @@ function renderSupplies(){
         <button type="button" class="tag-add-btn supply-archive-btn" data-key="${key}" style="background:none;color:var(--ink);border:1px solid var(--line);">封存</button>
       </div>
       <div class="supply-stock">庫存：<b>${s.stock}</b> ${escapeHtml(meta.unit)}</div>
-      ${key.startsWith('custom_')?`<div class="supply-days">提醒門檻：<input type="number" min="0" class="supply-threshold-input" data-key="${key}" value="${meta.threshold}" style="width:75px;"> ${escapeHtml(meta.unit)}</div>`:''}
-      <div class="supply-days">平均每天使用 <b>${dailyRate>0?dailyRate.toFixed(2):'—'}</b> ${SUPPLY_META[key].unit}${dailyRate>0?'（近30天有紀錄日平均）':''}</div>
+      ${key.startsWith('custom_')&&!dailyRate?`<div class="supply-days">提醒門檻：<input type="number" min="0" class="supply-threshold-input" data-key="${key}" value="${meta.threshold}" style="width:75px;"> ${escapeHtml(meta.unit)}</div>`:''}
+      <div class="supply-days">平均每天使用 <b>${dailyRate>0?dailyRate.toFixed(2):'—'}</b> ${escapeHtml(meta.unit)}${dailyRate>0&&!key.startsWith('custom_')?'（近30天有紀錄日平均）':''}</div>
       ${review?'<div class="supply-days warn-text">⚠️ 同步庫存不一致，請盤點後按「修正為」確認</div>':''}
       ${Number(s.stock)===0&&priorStock>0?`<div class="supply-days warn-text">上次庫存異動後為 ${priorStock} ${escapeHtml(meta.unit)}，請盤點後按「修正為」確認。</div>`:''}
       ${daysLeft!=null ? `<div class="supply-days">照最近用量，估計還能用 <b>${daysLeft}</b> 天${warn?'　⚠️建議補貨':''}</div>` : `<div class="supply-days" style="color:var(--ink-soft);">用量資料還不夠，暫時無法估算</div>`}
-      ${sixMonthBuyHtml(key, dailyRate)}
+      ${supplyForecastHtml(key,dailyRate)}
       <div style="display:flex;gap:8px;margin-top:10px;">
         <input type="text" inputmode="numeric" class="supply-add-input" data-key="${key}" placeholder="新增數量">
         <button type="button" class="tag-add-btn supply-add-btn" data-key="${key}">加入庫存</button>
@@ -7467,7 +7491,7 @@ function renderSupplies(){
       <div class="supply-days">平均每天使用 <b>${lancetChangeRate>0?lancetChangeRate.toFixed(2):'—'}</b> 支</div>
       ${supplies.stockReview&&supplies.stockReview.lancets?'<div class="supply-days warn-text">⚠️ 同步庫存不一致，請盤點確認</div>':''}
       <div class="supply-days">已測 <b>${supplies.lancets.testsSinceChange}</b> / ${supplies.lancets.changeThreshold} 次${lancetWarn?'　⚠️該換針了':''}</div>
-      ${sixMonthBuyHtml('lancets', lancetChangeRate)}
+      ${supplyForecastHtml('lancets',lancetChangeRate)}
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
         <button type="button" class="tag-add-btn" id="lancetChangedBtn">✅ 已更換採血針</button>
       </div>
@@ -7491,10 +7515,20 @@ function renderSupplies(){
       </label>
     </div>
     <div class="supply-card"><div class="supply-title">自訂庫存產品</div><div style="display:flex;gap:6px;flex-wrap:wrap;"><input id="supplyNewName" placeholder="產品名稱" style="min-width:110px;flex:2;"><input id="supplyNewUnit" placeholder="單位（例：包）" style="width:95px;"><input id="supplyNewStock" type="number" min="0" placeholder="數量" style="width:75px;"><button id="supplyNewBtn" type="button" class="tag-add-btn">新增產品</button></div></div>
-    ${Object.keys(supplies.customItems||{}).filter(k=>!supplyIsArchived(k)).map(k=>supplyCard(k,supplyMeta(k).label,'📦',null,0)).join('')}
+    ${Object.keys(supplies.customItems||{}).filter(k=>!supplyIsArchived(k)).map(k=>{const rate=supplyForecastRate(k,rates);return supplyCard(k,supplyMeta(k).label,'📦',rate>0?Math.floor(supplyItem(k).stock/rate):null,rate);}).join('')}
     ${supplyKeys().filter(k=>supplyIsArchived(k)).length?`<div class="supply-card"><div class="supply-title">已封存產品</div>${supplyKeys().filter(k=>supplyIsArchived(k)).map(k=>`<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0;"><span>${escapeHtml(supplyMeta(k).label)}（${supplyItem(k).stock} ${escapeHtml(supplyMeta(k).unit)}）</span><button type="button" class="tag-add-btn supply-restore-btn" data-key="${k}">解除封存</button></div>`).join('')}</div>`:''}
     <div class="supply-card"><div class="supply-title">庫存異動紀錄</div>${auditHtml||'<div class="supply-days">更新後的進貨、消耗與盤點會記錄在這裡；過去未留存的數字無法由此還原。</div>'}</div>
   `;
+  el.querySelectorAll('.supply-forecast-days').forEach(input=>input.addEventListener('change',()=>{
+    const key=input.dataset.key,n=Number(input.value);
+    if(!validSupplyForecastDays(n)){input.value=supplyForecastDays(key);return;}
+    setSupplySetting(key,{forecastDays:n,forecastDaysUpdatedAt:Date.now()});render();
+  }));
+  el.querySelectorAll('.supply-manual-rate').forEach(input=>input.addEventListener('change',()=>{
+    const key=input.dataset.key,n=Number(input.value);
+    if(!Number.isFinite(n)||n<0){input.value=supplyForecastRate(key,rates)||'';return;}
+    setSupplySetting(key,{manualDailyRate:n||null,manualDailyRateUpdatedAt:Date.now()});render();
+  }));
   el.querySelectorAll('.supply-remind-toggle').forEach(x=>x.addEventListener('change',()=>setSupplySetting(x.dataset.key,{remind:x.checked})));
   el.querySelectorAll('.supply-threshold-input').forEach(x=>x.addEventListener('change',()=>{const n=Number(x.value);if(Number.isInteger(n)&&n>=0){supplies.customItems[x.dataset.key].threshold=n;supplies.customItems[x.dataset.key].lastModifiedAt=Date.now();saveSupplies();renderSupplies();}}));
   el.querySelectorAll('.supply-archive-btn').forEach(x=>x.addEventListener('click',()=>{if(confirm('封存後仍保留庫存及歷史紀錄，確定封存？'))setSupplySetting(x.dataset.key,{archived:true});}));
