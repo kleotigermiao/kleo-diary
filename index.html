@@ -316,6 +316,20 @@ main{max-width:640px;margin:0 auto;padding:14px 16px 0;}
   margin:10px 16px 0;padding:9px 12px;border-radius:8px;
   background:#00000005;font-size:12px;color:var(--ink);
 }
+.home-petbank-quick{
+  display:flex;flex-wrap:wrap;align-items:center;column-gap:3px;
+  margin:0 16px;padding:0 4px;color:var(--ink);font-size:12px;line-height:1.25;
+}
+.home-petbank-quick > *{white-space:nowrap;}
+.home-petbank-quick > [aria-hidden]{height:1em;border-left:1px solid var(--ink-soft);opacity:.6;}
+.home-petbank-quick button{
+  appearance:none;background:none;border:0;min-height:44px;padding:0 2px;
+  color:inherit;font:inherit;font-weight:600;text-decoration:underline;cursor:pointer;
+}
+.home-petbank-quick button:disabled{opacity:.5;cursor:default;}
+@media(max-width:360px){
+  .home-petbank-quick{font-size:11px;column-gap:1px;padding:0;}
+}
 .kcal-progress{
   margin:8px 16px 0;padding:10px 12px;border-radius:8px;
   background:#FFF6DE;font-size:12px;color:var(--ink);
@@ -2134,6 +2148,26 @@ function petbankStatus(plan,now=new Date(),state=loadPetbankState()){
   return {position,remaining,events,slotsUsed,refillAt,warning:empty||remaining<=refillAt,
     empty,nextAt,nextSlots,fullMeals,meals:meals.length};
 }
+function fillPetbankToCapacity(plan){
+  const current=petbankStatus(plan);
+  if(!current)return false;
+  savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:current.position,filledSlots:15,refillAt:current.refillAt,lastCheck:null,planKey:petbankPlanKey(petbankMeals(plan))});
+  return true;
+}
+function homePetbankQuickHtml(plan){
+  const state=loadPetbankState();
+  if(!state&&!petbankMeals(plan).length)return '';
+  const current=petbankStatus(plan,new Date(),state);
+  const next=current?.nextAt;
+  const nextTime=next?`${String(next.getHours()).padStart(2,'0')}:${String(next.getMinutes()).padStart(2,'0')}`:'—';
+  return `<div class="home-petbank-quick" aria-label="小魚餵食器">
+    <span>🐟 現在第 ${current?.position??'—'} 格</span><span aria-hidden="true"></span>
+    <span>剩 ${current?.remaining??'—'} 格</span><span aria-hidden="true"></span>
+    <span${next?` title="${escapeHtml(next.toLocaleString('zh-TW'))}"`:''}>下次 ${nextTime}</span><span aria-hidden="true"></span>
+    <button id="homePetbankQuickRefill" type="button" ${current?'':'disabled'}>補滿 15 格</button>
+  </div>`;
+}
+
 // A bowl is a durable draft until explicitly replaced. Weighings create food records only on consumption.
 const WET_BOWL_KEY='kleo-wet-bowl-v1';
 function loadWetBowl(){try{return JSON.parse(localStorage.getItem(WET_BOWL_KEY)||'null');}catch(e){return null;}}
@@ -2753,6 +2787,7 @@ function render(){
         ${buildCustomStatusPanel(dateStr, day)}
       </div>
       ${foodStatsHtml}
+      ${dateStr===todayStr()?homePetbankQuickHtml(loadFeedingPlan()):''}
       ${kcalProgressHtml}
       <div class="section">${rowsHtml}${plannedMealsHtml}${notesHtml}</div>
     </div>`;
@@ -2773,6 +2808,9 @@ function render(){
   dayCurve.addEventListener('toggle',drawDayCurve);
   drawDayCurve();
 
+  main.querySelector('#homePetbankQuickRefill')?.addEventListener('click',()=>{
+    if(fillPetbankToCapacity(loadFeedingPlan())){render();showSavedToast();}
+  });
   main.querySelector('#homeLancetChangedBtn')?.addEventListener('click',recordLancetReplacement);
   main.querySelectorAll('.reminder-line').forEach(line=>{
     line.addEventListener('click', ()=>{
@@ -8756,9 +8794,7 @@ function showFeedingPlanModal(){
         renderPetbankPanel();window.render();
       };
       panel.querySelector('#petbankRefilledBtn').onclick=()=>{
-        const current=petbankStatus(plan);
-        if(!current||unsavedSchedule)return;
-        savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:current.position,filledSlots:15,refillAt:current.refillAt,lastCheck:null,planKey});
+        if(unsavedSchedule||!fillPetbankToCapacity(plan))return;
         renderPetbankPanel();window.render();showSavedToast();
       };
     }
