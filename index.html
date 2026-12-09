@@ -2134,30 +2134,6 @@ function petbankStatus(plan,now=new Date(),state=loadPetbankState()){
   return {position,remaining,events,slotsUsed,refillAt,warning:empty||remaining<=refillAt,
     empty,nextAt,nextSlots,fullMeals,meals:meals.length};
 }
-function refillPetbank(position,refillAt,plan=loadFeedingPlan()){
-  if(!confirm(`確定已補滿 15 格乾糧，而且目前轉盤在 ${position} 號？`))return false;
-  savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:15,refillAt,lastCheck:null,planKey:petbankPlanKey(petbankMeals(plan))});
-  return true;
-}
-function petbankReminderHtml(plan,now=new Date(),state=loadPetbankState()){
-  const hasMeals=petbankMeals(plan).length>0;
-  if(!hasMeals && !state?.anchorAt)return '';
-  const st=petbankStatus(plan,now,state);
-  const label=st
-    ? `剩 ${st.remaining} 格（${st.fullMeals} 餐）${st.empty?'，下次餵食前請補糧':st.warning?'，請準備補糧':''}`
-    : hasMeals?'校正轉盤':'設定自動餵食時段';
-  return `<button type="button" class="edit-feeding-plan-link" style="display:block;width:100%;min-height:44px;text-align:left;border:0;background:none;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;padding:3px 0;cursor:pointer;">🐟 小魚餵食器：${label} ›</button>`;
-}
-function petbankKcalPlanHtml(plan){
-  const st=petbankStatus(plan);
-  if(!st && !petbankMeals(plan).length)return '';
-  const actionStyle='border:0;background:none;color:var(--ink);font:inherit;text-decoration:underline;min-height:44px;padding:0 8px;cursor:pointer;';
-  if(!st)return `<div class="kcal-plan-petbank" style="font-size:12px;"><button type="button" class="edit-feeding-plan-link" style="${actionStyle}">🐟 校正轉盤</button></div>`;
-  return `<div class="kcal-plan-petbank" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 6px;color:var(--ink);font-size:12px;">
-    <span title="依排程推算">🐟 現在在 ${st.position} 格</span><span aria-hidden="true">｜</span><button type="button" id="homePetbankRefilledBtn" style="${actionStyle}">補滿</button>
-  </div>`;
-}
-
 // A bowl is a durable draft until explicitly replaced. Weighings create food records only on consumption.
 const WET_BOWL_KEY='kleo-wet-bowl-v1';
 function loadWetBowl(){try{return JSON.parse(localStorage.getItem(WET_BOWL_KEY)||'null');}catch(e){return null;}}
@@ -2370,12 +2346,10 @@ function computeExpectedKcalSoFar(dailyTarget){
 function buildKcalProgressHtml(day, dateStr){
   const plan = loadFeedingPlan();
   const isToday = !dateStr || dateStr===todayStr();
-  const rotor = isToday ? petbankKcalPlanHtml(plan) : '';
-  const rotorOnly = rotor ? `<div class="kcal-progress"><div class="kcal-bar-label">🔥 熱量計畫</div>${rotor}</div>` : '';
   const target = plan.length>0 ? feedingPlanTotalKcal(plan).total : loadDailyKcalTarget();
-  if(!target || target<=0 || !day.food?.length) return rotorOnly;
+  if(!target || target<=0 || !day.food?.length) return '';
   const {totalKcal, anyKnown, missingBrands} = computeFoodKcalSoFar(day);
-  if(!anyKnown) return `<div class="kcal-progress">🔥 尚未設定任何品牌的熱量密度，無法估算熱量進度（可到「工具」→「熱量設定」填寫）${rotor}</div>`;
+  if(!anyKnown) return `<div class="kcal-progress">🔥 尚未設定任何品牌的熱量密度，無法估算熱量進度（可到「工具」→「熱量設定」填寫）</div>`;
   const missingWarningHtml = missingBrands.length>0
     ? `<div style="font-size:11px;color:#B23A48;margin-bottom:6px;">⚠️ ${missingBrands.map(escapeHtml).join('、')} 還沒設定熱量密度，這部分吃的量沒有算進下面的總量，實際吃的可能比顯示的更多</div>`
     : '';
@@ -2460,7 +2434,6 @@ function buildKcalProgressHtml(day, dateStr){
     ${missingWarningHtml}
     <div class="kcal-bar-label">🔥 熱量進度：${totalKcal.toFixed(1)} / ${target.toFixed(1)} kcal${plan.length>0?'（照餵食計畫）':''}</div>
     <div style="margin:-4px 0 6px;"><button type="button" class="edit-feeding-plan-link" style="background:none;border:none;color:var(--ink-soft);font-size:11px;text-decoration:underline;cursor:pointer;padding:0;">${plan.length>0?'編輯餵食計畫':'設定餵食計畫'}</button></div>
-    ${rotor}
     <div class="kcal-bar-track">
       <div class="kcal-bar-fill${isOver?' over':''}" style="width:${fillPct}%;"></div>
       ${feedingPlanMarkersHtml}
@@ -2646,10 +2619,8 @@ function buildRemindersBanner(){
   const lancetDue=(Number(supplies.lancets.testsSinceChange)||0)>=(Number(supplies.lancets.changeThreshold)||SUPPLIES_DEFAULTS.lancets.changeThreshold);
   const lancetReminder=lancetDue?`<div style="padding:5px 0;font-size:12.5px;color:#A62936;">🔴 採血針已測 ${Number(supplies.lancets.testsSinceChange)||0} 次，該換針了 <button type="button" class="tag-add-btn" id="homeLancetChangedBtn" style="min-height:44px;margin-left:6px;">✅ 已更換採血針</button></div>`:'';
 
-  const feederReminder = petbankReminderHtml(loadFeedingPlan());
-  if(todayEvents.length===0 && upcoming.length===0 && overdue.length===0 && missingTodayLines.length===0 && stockAlerts.length===0 && !feederReminder && !hydrationReminder && !lancetReminder && !weightReminder) return '';
+  if(todayEvents.length===0 && upcoming.length===0 && overdue.length===0 && missingTodayLines.length===0 && stockAlerts.length===0 && !hydrationReminder && !lancetReminder && !weightReminder) return '';
   const lines = [];
-  if(feederReminder) lines.push(feederReminder);
   if(hydrationReminder)lines.push(hydrationReminder);
   if(lancetReminder)lines.push(lancetReminder);
   if(weightReminder)lines.push(weightReminder);
@@ -2802,13 +2773,6 @@ function render(){
   dayCurve.addEventListener('toggle',drawDayCurve);
   drawDayCurve();
 
-  main.querySelector('#homePetbankRefilledBtn')?.addEventListener('click',()=>{
-    const status=petbankStatus(loadFeedingPlan());
-    if(status&&refillPetbank(status.position,status.refillAt)){
-      render();
-      showSavedToast();
-    }
-  });
   main.querySelector('#homeLancetChangedBtn')?.addEventListener('click',recordLancetReplacement);
   main.querySelectorAll('.reminder-line').forEach(line=>{
     line.addEventListener('click', ()=>{
@@ -8696,19 +8660,20 @@ function showFeedingPlanModal(){
 
   let plan = loadFeedingPlan().map(ev=>Object.assign({}, ev)); // working copy
   const types = loadFoodTypes();
+  let petbankDetailsOpen=false;
 
   function render(){
     const { total, anyMissing } = feedingPlanTotalKcal(plan);
     box.innerHTML = `
       <h3 style="margin:0 0 4px;font-family:'Archivo Narrow',sans-serif;font-size:16px;color:var(--ink);">餵食計畫</h3>
       <p style="margin:0 0 12px;font-size:12px;color:var(--ink-soft);">設定固定的每日餵食時間表，熱量進度會照這個時間表計算「目前該吃到多少」，餐點數量不限。</p>
+      <div id="petbankPanel" style="margin:0 0 12px;padding:7px 9px 0;border:1px solid var(--line);border-radius:8px;"></div>
       ${hydrationRoutineSummaryHtml()}
       <div id="feedingPlanRows"></div>
       <button type="button" id="addFeedingPlanRowBtn" class="tag-add-btn" style="width:100%;margin-top:8px;">+ 新增餐點</button>
       <div id="feedingPlanTotalBox" style="margin-top:14px;padding:10px;border-radius:8px;background:var(--paper-raised);font-size:13px;">
         ${feedingPlanSummaryHtml(plan)}
       </div>
-      <div id="petbankPanel" style="margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:10px;"></div>
       <button type="button" id="saveFeedingPlanBtn" class="tag-add-btn" style="width:100%;min-height:48px;margin-top:12px;">儲存計畫</button>
       <button type="button" id="clearFeedingPlanBtn" style="width:100%;margin-top:8px;background:none;border:none;color:var(--ink-soft);font-size:12px;text-decoration:underline;cursor:pointer;">清空計畫（改回手動目標）</button>
       <button type="button" class="modal-close-btn" style="margin-top:10px;">關閉</button>
@@ -8732,17 +8697,21 @@ function showFeedingPlanModal(){
       const remain=needsCalibration?'':(st?.remaining??state?.filledSlots??15);
       const savedThreshold=petbankRefillThreshold(state);
       const thresholds=[...new Set([3,6,9,12,savedThreshold])].sort((a,b)=>a-b);
-      const nextLabel=st?.nextAt?st.nextAt.toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
+      const nextLabel=st?.nextAt?`${st.nextAt.toDateString()!==new Date().toDateString()?'明天 ':''}${String(st.nextAt.getHours()).padStart(2,'0')}:${String(st.nextAt.getMinutes()).padStart(2,'0')}`:'—';
+      const summaryTextStyle='white-space:nowrap;';
       panel.innerHTML=`
-        <strong style="font-size:14px;">Petbank 轉盤核對｜16 格</strong>
-        <div style="font-size:12px;color:var(--ink-soft);margin:5px 0 9px;">勾選自動餵食的餐次，再選格數。</div>
-        ${needsCalibration?'<div style="font-size:12px;color:#B23A48;margin-bottom:8px;">請輸入轉盤位置及實際剩餘格數，再按「校正位置」。</div>':''}
-        ${unsavedSchedule?'<div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">先儲存計畫，再校正轉盤。</div>':''}
-        ${!meals.length?'<div style="font-size:12px;color:#B23A48;margin-bottom:8px;">尚未勾選 Petbank 餵食時段，無法推算位置。</div>':''}
-        ${st?`<div style="padding:9px;border-radius:8px;background:var(--paper-raised);font-size:13px;line-height:1.8;">
-          <b>🐟 目前位置：${st.position} 號</b><br>估計剩餘 ${st.remaining}／15 格（${st.fullMeals} 餐）<br>下次排程：${nextLabel}（${st.nextSlots} 格）
-          ${st.warning?`<div style="color:#B23A48;font-weight:700;">${st.empty?'⚠️ 格數不足，下次餵食前必須補糧':'⚠️ 即將需要補糧'}</div>`:''}
-        </div>`:'<div style="font-size:12px;margin:7px 0;">先設定起始位置及目前裝有食物的格數。</div>'}
+        <div style="display:flex;flex-wrap:wrap;column-gap:8px;row-gap:2px;align-items:baseline;font-size:13px;line-height:1.5;">
+          <b style="${summaryTextStyle}" title="小魚餵食器，依排程推算">🐟 目前第 ${st?.position??'—'} 格</b>
+          <span style="${summaryTextStyle}${st?.warning?'color:#B23A48;':''}">剩 ${st?.remaining??'—'} 格</span>
+          <span style="${summaryTextStyle}">下次 ${nextLabel}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+          <button id="petbankRefilledBtn" type="button" ${!st||unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;padding:0 8px;">補滿 15 格</button>
+          <button id="petbankDetailsToggle" type="button" class="edit-feeding-plan-link" aria-controls="petbankDetails" aria-expanded="${petbankDetailsOpen}" style="min-height:44px;border:0;background:none;color:var(--ink);text-decoration:underline;font-size:12px;cursor:pointer;">核對轉盤</button>
+        </div>
+        ${unsavedSchedule?'<div style="font-size:12px;color:var(--ink-soft);margin-bottom:7px;">先儲存計畫，再校正轉盤。</div>':''}
+        <div id="petbankDetails" ${petbankDetailsOpen?'':'hidden'} style="border-top:1px solid var(--line);padding-bottom:9px;">
+        ${!meals.length?'<div style="font-size:12px;color:var(--ink-soft);margin:7px 0;">先在下方勾選自動餵食餐次。</div>':!st&&!unsavedSchedule?'<div style="font-size:12px;color:var(--ink-soft);margin:7px 0;">輸入實際位置和剩餘格數，再按「校正位置」。</div>':''}
         <label style="display:block;font-size:12px;margin-top:9px;">🐟 實際位置（1–16）</label>
         <input id="petbankObserved" type="number" min="1" max="16" step="1" inputmode="numeric" value="${slot}" style="width:100%;box-sizing:border-box;">
         <button id="petbankCalibrateBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;width:100%;margin-top:8px;">校正位置</button>
@@ -8754,8 +8723,14 @@ function showFeedingPlanModal(){
         <label style="display:block;font-size:12px;">目前實際裝有食物的格數</label>
         <input id="petbankFilled" type="number" min="0" max="15" step="1" inputmode="numeric" value="${remain}" style="width:100%;box-sizing:border-box;">
         <button id="petbankSaveRemainingBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;width:100%;margin-top:8px;">儲存剩餘格數</button>
-        <button id="petbankRefilledBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:48px;width:100%;margin-top:8px;">✓ 已補滿 15 格，重新開始計算</button>
-        <div style="font-size:11px;color:var(--ink-soft);margin-top:8px;">修改食物格數後請按「儲存剩餘格數」；位置不符時請按「校正位置」。補滿 15 格才按「已補滿」。跨裝置需完成同步。</div>`;
+        </div>`;
+      const details=panel.querySelector('#petbankDetails');
+      const toggle=panel.querySelector('#petbankDetailsToggle');
+      toggle.onclick=()=>{
+        petbankDetailsOpen=!petbankDetailsOpen;
+        details.hidden=!petbankDetailsOpen;
+        toggle.setAttribute('aria-expanded',String(petbankDetailsOpen));
+      };
       const observed=()=>{const v=Number(panel.querySelector('#petbankObserved').value);return Number.isInteger(v)&&v>=1&&v<=16?v:null;};
       const threshold=()=>Number(panel.querySelector('#petbankRefillAt').value)||PETBANK_REFILL_DEFAULT;
       const filled=()=>{const raw=panel.querySelector('#petbankFilled').value;const v=Number(raw);return raw!==''&&Number.isInteger(v)&&v>=0&&v<=15?v:null;};
@@ -8781,9 +8756,10 @@ function showFeedingPlanModal(){
         renderPetbankPanel();window.render();
       };
       panel.querySelector('#petbankRefilledBtn').onclick=()=>{
-        const position=observed();
-        if(position===null){alert('請確認實際位置為 1–16 號。');return;}
-        if(refillPetbank(position,threshold(),plan)){renderPetbankPanel();window.render();}
+        const current=petbankStatus(plan);
+        if(!current||unsavedSchedule)return;
+        savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:current.position,filledSlots:15,refillAt:current.refillAt,lastCheck:null,planKey});
+        renderPetbankPanel();window.render();showSavedToast();
       };
     }
     renderPetbankPanel();
