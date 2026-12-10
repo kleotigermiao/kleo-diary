@@ -835,32 +835,34 @@ textarea{resize:vertical; min-height:64px;}
   .sheet, .sheet-backdrop, .fab, .sync-sheet{transition:none;}
 }
   .option-btn,.food-type-btn,.food-brand-btn,.tag-add-btn,.site-grid-cell { -webkit-user-select:none;user-select:none;-webkit-touch-callout:none; }
-@media print{
-  @page ampm {size:landscape;margin:8mm}
-  body:has(#ampmTableView[style*="display: block"]){page:ampm}
-  body:has(#ampmTableView[style*="display: block"]) #reportView > :not(#ampmTableView),
-  #ampmTableView > :not(#ampmDoctor){display:none!important}
-  #ampmTableView{overflow:visible!important;max-height:none!important;padding:0!important}
-  #ampmDoctor .ampm-table{width:100%;table-layout:auto}
-  #ampmDoctor .ampm-table :is(td,th){position:static;width:auto;min-width:0;max-width:none;font-size:8pt;padding:2px;white-space:normal;overflow-wrap:anywhere}
-  #ampmDoctor .ampm-table colgroup{display:none}
-  #ampmDoctor .ampm-table thead tr:first-child th:last-child,
-  #ampmDoctor .ampm-table td.ampm-remarks{display:none}
-}
-#ampmDoctor .ampm-compact{display:none}
+#ampmDoctor .ampm-table{width:100%;table-layout:fixed}
+#ampmDoctor .ampm-table :is(td,th){position:static;width:auto;min-width:0;max-width:none;padding:3px 1px;white-space:normal;overflow-wrap:anywhere;overflow:visible;font-size:11px}
+#ampmDoctor .ampm-table .ampm-remarks,.ampm-note-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.ampm-wide-options{margin:10px 0}
+.ampm-wide-scroll{overflow-x:auto}
+.ampm-wide-scroll .ampm-table{min-width:1000px}
+.ampm-compact article{margin:14px 0 22px;border-top:1px solid var(--line)}
+.ampm-compact h4,.ampm-compact p{margin:8px 0}
+.ampm-compact table{border-collapse:collapse;width:100%;table-layout:fixed}
+.ampm-compact :is(th,td){padding:5px;border:1px solid var(--line);text-align:center;white-space:normal;overflow-wrap:anywhere}
+.ampm-compact th:first-child{width:24%}
+.ampm-compact .ampm-exact{white-space:pre-line;text-align:left}
 @media screen{
   #ampmTableView{max-height:none!important;overflow:visible!important}
-  #ampmDoctor .ampm-table{width:100%;table-layout:fixed}
-  #ampmDoctor .ampm-table :is(td,th){position:static;width:auto;min-width:0;max-width:none;padding:3px 1px;white-space:normal;overflow-wrap:anywhere;overflow:visible;font-size:11px}
-  #ampmDoctor .ampm-table .ampm-remarks,.ampm-note-text{white-space:pre-wrap;overflow-wrap:anywhere}
 }
-@media screen and (max-width:1100px){
-  #ampmDoctor .ampm-table{display:none}
-  #ampmDoctor .ampm-compact{display:block}
-  .ampm-compact article{margin:14px 0 22px;border-top:1px solid var(--line)}
-  .ampm-compact h4,.ampm-compact p{margin:8px 0}
-  .ampm-compact table{border-collapse:collapse;width:100%;table-layout:fixed}
-  .ampm-compact :is(th,td){padding:4px;border:1px solid var(--line);text-align:center;white-space:normal;overflow-wrap:anywhere}
+@media print{
+  @page ampm {size:portrait;margin:11mm}
+  body:has(#ampmTableView[style*="display: block"]){page:ampm}
+  body:has(#ampmTableView[style*="display: block"]) #reportView > :not(#ampmTableView),
+  #ampmTableView > :not(#ampmDoctor), #ampmDoctor .ampm-wide-options,
+  #ampmDoctor .ampm-note-text{display:none!important}
+  #ampmTableView{overflow:visible!important;max-height:none!important;padding:0!important}
+  #ampmDoctor{font-size:9pt;color:#111}
+  .ampm-compact tr{break-inside:avoid}
+  .ampm-compact thead{display:table-header-group}
+  .ampm-compact h4,.ampm-compact .ampm-daily{break-after:avoid}
+  .ampm-compact th,.ampm-compact td{border-color:#aaa}
+  .ampm-compact td[style]{color:#111!important;background:#fff!important}
 }
 @media screen{
   .ampm-note-preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -6228,6 +6230,37 @@ function ampmDatesInRange(records,start,end){
   }
   return [...dates].sort();
 }
+// Report-only projection of the log. No private notes, photos or settings
+// are added to the PDF. Raw readings retain clock times and their meter.
+function ampmClinicalRecords(day,next,pm,en){
+  const t=(zh,english)=>en?english:zh;
+  const windows=pm?[[day,960,1440,false],[next,0,240,true]]:[[day,240,960,false]];
+  const timed=(key,format)=>windows.flatMap(([record,from,to,overnight])=>
+    (record?.[key]||[]).filter(e=>/^\d{1,2}:\d{2}$/.test(e.time||'')&&toMinutesOfDay(e.time)>=from&&toMinutesOfDay(e.time)<to)
+      .slice().sort((a,b)=>toMinutesOfDay(a.time)-toMinutesOfDay(b.time))
+      .map(e=>{const value=format(e);return value==null||value===''?'':(overnight?t('翌日 ','Next day '):'')+e.time+'  '+value;}).filter(Boolean)
+  );
+  const finite=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
+  const unit=(e,u)=>finite(e.value)?e.value+' '+u:null;
+  const meter=(key,label)=>label||(key==='libre'?'Libre':key==='petTest'?'PetTest':key==='alphatrak'||!key?'AlphaTrak':String(key));
+  const waterPeriods=pm?[[day,['lateevening']],[next,['midnight','morning']]]:[[day,['daytime','evening']]];
+  const bowl=waterPeriods.flatMap(([record,tags])=>(record?.water||[]).filter(e=>tags.includes(e.period)&&finite(e.ml)));
+  const bowlLoss=bowl.length?[Number(bowl.reduce((sum,e)=>sum+waterBowlMeasuredAmount(e),0).toFixed(1))+' mL']:[];
+  return {
+    bowlLoss,
+    glucose:timed('glucose', e=>{
+      const primary=finite(e.value)?meter(e.meter,e.meterLabel)+' '+e.value:'';
+      const secondary=finite(e.secondaryValue)?meter(e.secondaryMeter||'libre',e.secondaryMeterLabel)+' '+e.secondaryValue:'';
+      return [primary,secondary].filter(Boolean).join(' / ');
+    }),
+    weight:timed('weight',e=>unit(e,'kg')),
+    insulin:timed('insulin',e=>e.dose?String(e.dose)+((e.injectionTags||[]).includes('有殘留')?t('（有殘留）',' (residue noted)'):''):null),
+    bhb:timed('bloodKetone',e=>unit(e,'mmol/L')),
+    urineTest:timed('urinalysis',e=>[e.ketone?t('酮 ','Ketones ')+e.ketone:'',e.glucose?t('糖 ','Glucose ')+e.glucose:''].filter(Boolean).join(' / ')),
+    respiratory:timed('respRate',e=>unit(e,t('次／分','breaths/min'))),
+    medication:timed('med',e=>e.note||e.medication||'')
+  };
+}
 function renderAmpmTable(){
   const en=ampmEnglish, t=(zh,english)=>en?english:zh;
   const settings=loadHydrationSettings();
@@ -6235,8 +6268,9 @@ function renderAmpmTable(){
   const {start,end}=ampmRange||getRangeDates();
   const days=ampmDatesInRange(data,start,end);
   const hourCols = Array.from({length:11}, (_,i)=>i+1);
-  const fields=[t('食物','Food'),t('總攝水','Water intake'),'PS',t('劑量','Dose'),...hourCols.map(h=>'+'+h)];
-  const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。尿便按日曆日。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Urine and stool are calendar-day totals.');
+  const fields=[t('食物','Food'),t('總攝水估計','Estimated total water'),'PS',t('劑量','Dose'),...hourCols.map(h=>'+'+h)];
+  const guide=t('食物及其含水按 04–16、16–隔日 04 分組。總攝水＝水碗減少量（08–20、20–隔日 08）＋乾糧與罐頭含水。從水碗取出的拌餐水已計入，可能包含尚未喝完的水。尿量、排便按日曆日；尿量紀錄不是排尿次數。實測血糖、體重及醫療紀錄按 04–16、16–隔日 04 分組。','Food and food moisture: 04:00–16:00 / 16:00–04:00. Water intake = measured bowl loss (08:00–20:00 / 20:00–08:00) + moisture in dry and canned food. Bowl water transferred to meals is already included and may not all have been consumed. Urine volume and stool are calendar-day totals; urine measurements are not a count of voids. Logged glucose, weight and medical records follow 04:00–16:00 / 16:00–04:00.');
+  const clinicalByDate=new Map();
   let html=`<div><form id="ampmDates" style="display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin-bottom:10px">
     <label>${t('開始日期','From')}<input type="date" name="start" required value="${start}"></label>
     <label>${t('結束日期','To')}<input type="date" name="end" required value="${end}"></label>
@@ -6250,7 +6284,12 @@ function renderAmpmTable(){
     const { amSession, pmSession, remarks } = buildDaySessionsForAmpm(dateStr, day, data[nextDateStr], data[prevDateStr],true);
     const hasAnyGlucose = filteredGlucoseReadings(day.glucose).some(e=>typeof e.value==='number');
     const hasAnyInsulin = (day.insulin||[]).length>0;
-    if(!amSession && !pmSession && !remarks && !hasAnyGlucose && !hasAnyInsulin && !['food','water','urine','stool'].some(k=>day[k]?.length) && ampmWater(day,data[nextDateStr],true,settings,en)==='—' && ampmFoodSummary(dateStr,true).html==='—') return; // skip only if truly nothing logged that day
+    const clinical=[ampmClinicalRecords(day,data[nextDateStr],false,en),ampmClinicalRecords(day,data[nextDateStr],true,en)];
+    const unassignedBowl=(day.water||[]).filter(e=>!['daytime','evening','lateevening','midnight','morning'].includes(e.period))
+      .filter(e=>e.ml!=null&&e.ml!=='').map(e=>waterBowlMeasuredAmount(e)).filter(Number.isFinite);
+    clinicalByDate.set(dateStr,{clinical,unassignedBowl,shot:[!!amSession?.time && String(amSession.dose||'').trim().toLowerCase()!=='skip',!!pmSession?.time && String(pmSession.dose||'').trim().toLowerCase()!=='skip']});
+    const hasClinical=clinical.some(period=>Object.values(period).some(entries=>entries.length));
+    if(!amSession && !pmSession && !remarks && !hasAnyGlucose && !hasAnyInsulin && !hasClinical && !['food','water','urine','stool'].some(k=>day[k]?.length) && ampmWater(day,data[nextDateStr],true,settings,en)==='—' && ampmFoodSummary(dateStr,true).html==='—') return; // skip only if truly nothing logged that day
     function valCell(v, extraClass){
       if(v==null) return `<td class="${extraClass}"></td>`;
       return `<td class="${extraClass}" style="background:${ampmValueColor(v)};color:#fff;font-weight:600;"><span class="ampm-bg-number">${v}</span></td>`;
@@ -6315,18 +6354,63 @@ function renderAmpmTable(){
     const title=document.createElement('h4');
     title.textContent=cells[0].textContent;
     const daily=document.createElement('p');
+    daily.className='ampm-daily';
     daily.textContent=t('全日尿量','Daily urine')+' '+cells[dailyStart].textContent+'　'+t('全日排便','Daily stool')+' '+cells[dailyStart+1].textContent;
     card.append(title,daily);
+    const {clinical:[amLog,pmLog]=[{},{}],unassignedBowl=[],shot=[false,false]}=clinicalByDate.get(cells[0].textContent)||{};
+    if(unassignedBowl.length){
+      const p=document.createElement('p');
+      p.className='ampm-daily';
+      p.textContent=t('時段未記的水碗量測：','Bowl measurements with no interval: ')+unassignedBowl.map(v=>Number(v.toFixed(1))+' mL').join(' / ');
+      card.append(p);
+    }
     const paired=document.createElement('table');
     paired.innerHTML='<thead><tr><th></th><th class="ampm-am-group">AM</th><th class="ampm-pm-group">PM</th></tr></thead><tbody></tbody>';
     fields.forEach((field,i)=>{
       const am=cells[1+i],pm=cells[1+periodSize+i];
-      if(i>=4&&!am.textContent&&!pm.textContent)return;
+      if(i>=4&&!(shot[0]&&am.textContent)&&!(shot[1]&&pm.textContent))return;
       const line=paired.tBodies[0].insertRow();
       const label=document.createElement('th');
       label.textContent=field;
-      line.append(label,am.cloneNode(true),pm.cloneNode(true));
+      const display=(cell,index)=>{
+        const clone=cell.cloneNode(true);
+        if(i===0 && cell.textContent.trim()!=='—'){
+          clone.textContent=cell.dataset.fullFood;
+          clone.classList.add('ampm-exact');
+        }
+        if(i===3 && cell.dataset.fullDose)clone.textContent=cell.dataset.fullDose;
+        if(i>=4&&!shot[index]){
+          clone.textContent='—';
+          clone.removeAttribute('style');
+        }
+        return clone;
+      };
+      line.append(label,display(am,0),display(pm,1));
     });
+    const categories=[
+      ['bowlLoss',t('水碗量測','Measured bowl loss')],
+      ['weight',t('體重','Weight')],
+      ['glucose',t('實測血糖（mmol/L）','Logged glucose (mmol/L)')],
+      ['insulin',t('注射時間／劑量','Injection time / dose')],
+      ['bhb',t('血酮 BHB','Blood ketones (BHB)')],
+      ['urineTest',t('尿酮／尿糖','Urine ketones / glucose')],
+      ['respiratory',t('呼吸率','Respiratory rate')],
+      ['medication',t('用藥','Medication')]
+    ];
+    for(const [key,text] of categories){
+      const am=amLog[key]||[],pm=pmLog[key]||[];
+      if(!am.length&&!pm.length)continue;
+      const line=paired.tBodies[0].insertRow();
+      const label=document.createElement('th');
+      label.scope='row';
+      label.textContent=text;
+      line.append(label);
+      for(const entries of [am,pm]){
+        const cell=line.insertCell();
+        cell.className='ampm-exact';
+        cell.textContent=entries.join('\n')||'—';
+      }
+    }
     card.append(paired);
     if(cells[dailyStart+2].textContent){
       const note=document.createElement('details');
@@ -6338,7 +6422,15 @@ function renderAmpmTable(){
     }
     cards.append(card);
   }
-  wide.after(cards);
+  const overview=document.createElement('details');
+  overview.className='ampm-wide-options';
+  const overviewLabel=document.createElement('summary');
+  overviewLabel.textContent=t('血糖欄位總覽（PS、+1 至 +11）','Glucose grid (PS, +1 to +11)');
+  const scroll=document.createElement('div');
+  scroll.className='ampm-wide-scroll';
+  wide.before(cards,overview);
+  scroll.append(wide);
+  overview.append(overviewLabel,scroll);
   if(!wide.tBodies[0].rows.length){
     const empty=document.createElement('p');
     empty.textContent=t('這段期間沒有紀錄','No records in this date range');
