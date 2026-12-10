@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kleo Diary｜本機救援</title>
+<style>body{margin:0;background:#faf8f1;color:#213a33;font:17px/1.55 system-ui,sans-serif}main{max-width:34rem;margin:auto;padding:24px 16px}button,a{font:inherit}button{padding:10px 14px;border:1px solid #36544a;border-radius:9px;background:#fff;color:#213a33}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:12px;border-radius:7px}p{margin:.7em 0}#copy{margin-left:6px}</style>
+<main><h1>Kleo Diary 本機救援</h1><p>這個頁面只讀取同一瀏覽器的本機紀錄，不載入照片、不登入 Google，也不更改任何資料。</p>
+<p id="status" role="status">正在讀取…</p>
+<button type="button" id="download" hidden>下載最近 7 天填表資料</button>
+<button type="button" id="copy" hidden>複製填表資料</button>
+<pre id="summary" hidden></pre>
+<p><a href="./">回 Kleo Diary</a></p></main>
+<script>
+(() => {
+ const by=id=>document.getElementById(id), status=by('status'), summary=by('summary');
+ function readRecords(storage){
+   const raw=storage.getItem('kleo-diary-data-v1'); if(!raw) return {};
+   const data=JSON.parse(raw);const diary={};
+   if(!data||typeof data!=='object'||Array.isArray(data)) throw new Error('bad diary');
+   const lastSeven=Object.keys(data).filter(d=>/^\d{4}-\d\d-\d\d$/.test(d)).sort().slice(-7);
+   const columns={glucose:['time','value','meter','meterLabel','secondaryValue','secondaryMeterLabel','_id','_updatedAt'],insulin:['time','dose','_id','_updatedAt'],food:['time','note','_id','_updatedAt','wetBowlId'],bloodKetone:['time','value','meter','_id','_updatedAt']};
+   for(const day of lastSeven){
+     const d=data[day]; if(!d||typeof d!=='object') continue;
+     const rows={}; for(const [key,fields] of Object.entries(columns)){
+       const records=Array.isArray(d[key])?d[key]:[];
+       rows[key]=records.filter(r=>r&&typeof r==='object'&&typeof r.time==='string').map(r=>Object.fromEntries(fields.filter(f=>typeof r[f]==='string'||typeof r[f]==='number').map(f=>[f,r[f]])));
+     }
+     if(Object.values(rows).some(arr=>arr.length)) diary[day]=rows;
+   }return diary;
+ }
+ try{
+   const diary=readRecords(localStorage), dates=Object.keys(diary);
+   if(!dates.length){status.textContent='這個瀏覽器沒有讀到本機紀錄。請回到原本記錄的瀏覽器或主畫面捷徑，先不要清除網站資料。';return;}
+   const text=JSON.stringify({diary},null,2);
+   status.textContent='已讀到這個瀏覽器的本機紀錄。填表資料只含血糖、胰島素、食物與血酮。';
+   summary.textContent=dates.map(d=>{const r=diary[d];return d+'｜血糖 '+r.glucose.length+'・胰島素 '+r.insulin.length+'・食物 '+r.food.length+'・血酮 '+r.bloodKetone.length}).join('\n');
+   for(const id of ['download','copy','summary']) by(id).hidden=false;
+   by('download').addEventListener('click',()=>{
+     const url=URL.createObjectURL(new Blob([text],{type:'application/json'})); const a=document.createElement('a');
+     a.href=url;a.download='Kleo-fill-'+dates.at(-1)+'.json';document.body.append(a);a.click();a.remove();
+     setTimeout(()=>URL.revokeObjectURL(url),60000);
+   });
+   by('copy').addEventListener('click',async()=>{
+     try{await navigator.clipboard.writeText(text);status.textContent='填表資料已複製。';}
+     catch(e){status.textContent='複製未成功，請使用「下載最近 7 天填表資料」。';}
+   });
+ }catch(e){status.textContent='這次無法讀取本機紀錄。請保留原本的網站資料，不要清除或重裝。';}
+})();
+</script></html>
