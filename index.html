@@ -9570,6 +9570,8 @@ googleAuthBtn.addEventListener('click', ()=>{
   }
 });
 
+// Full diary transfers can be much larger than status or file-list requests.
+const DRIVE_MEDIA_TIMEOUT_MS = 120000;
 async function driveApiFetch(url, options={}, timeoutMs=20000){
   const headers = Object.assign({}, options.headers, { 'Authorization': 'Bearer ' + gAccessToken });
   const controller = new AbortController();
@@ -9887,7 +9889,7 @@ async function syncFromDriveOnLogin(){
     syncPhase = '尋找 Google Drive 同步檔案';
     const justCreated = await findOrCreateDriveFile();
     syncPhase = '讀取 Google Drive 雲端資料';
-    const res = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`);
+    const res = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {}, DRIVE_MEDIA_TIMEOUT_MS);
     const fetchOk = res.ok;
     let remoteEnvelope = null;
     if(fetchOk){
@@ -10139,7 +10141,7 @@ async function pushToPublicMirror(envelope, serializedEnvelope){
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: serializedEnvelope ?? JSON.stringify(envelope)
-    }, 120000); // This photo-inclusive copy can take substantially longer than a metadata call.
+    }, DRIVE_MEDIA_TIMEOUT_MS);
     if(!res.ok){
       logSaveActivity(false, `public mirror push failed: HTTP ${res.status}`, 'gpt-link');
       return {ok:false};
@@ -10231,10 +10233,11 @@ function pushToDrive(immediate){
   if(isSyncing && !immediate) return;
   clearTimeout(drivePushTimer);
   const doPush = async ()=>{
+    let pushPhase = '讀取主備份';
     try{
       // A reminder change can trigger a full sync from a device with stale stock.
       // Reconcile inventory against Drive's current copy before sending the envelope.
-      const current = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`);
+      const current = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {}, DRIVE_MEDIA_TIMEOUT_MS);
       if(!current.ok) throw new Error(`讀取雲端庫存失敗（HTTP ${current.status}）`);
       const currentEnvelope = await current.json();
       if(!currentEnvelope?._meta || !currentEnvelope.diary) throw new Error('雲端同步檔內容無法辨識');
@@ -10246,11 +10249,12 @@ function pushToDrive(immediate){
       const envelope = buildSyncEnvelope();
       const lastModified = envelope._meta.lastModified;
       const serializedEnvelope = JSON.stringify(envelope);
+      pushPhase = '上傳主備份';
       const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=media&fields=modifiedTime,size`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: serializedEnvelope
-      });
+      }, DRIVE_MEDIA_TIMEOUT_MS);
       if(!res.ok){
         // The request went out but Google rejected it (expired token, quota,
         // etc). This must NOT be treated as a successful sync — doing so was
@@ -10279,8 +10283,8 @@ function pushToDrive(immediate){
       console.error('push to drive failed', e);
       if(e.requiresDriveAuth) showDriveAuthFailure(e.message);
       else {
-        logSaveActivity(false, `push threw: ${e && e.message}`, 'push');
-        updateAuthUI(true, '⚠️ 同步失敗：' + (e.message || '網路問題') + '；本機資料仍保留');
+        logSaveActivity(false, `push threw: ${pushPhase} · ${e && e.message}`, 'push');
+        updateAuthUI(true, '⚠️ ' + pushPhase + '失敗：' + (e.message || '網路問題') + '；本機資料仍保留');
       }
     }
   };
