@@ -1347,7 +1347,8 @@ function logSaveActivity(success, errorMsg, extra){
 // looked "new enough" to survive a sync) recurred multiple times.
 function markLocalChangeAndSync(){
   try{ localStorage.setItem('kleo-last-modified', String(Date.now())); }catch(e){}
-  if(typeof pushToDrive === 'function') pushToDrive();
+  // A local settings save is not an attempted upload on a signed-out device.
+  if(gAccessToken && driveFileId) pushToDrive();
 }
 function save(extraContext){
   try{
@@ -8708,13 +8709,18 @@ function showSaveLogModal(){
       const parts = [`${t}　${status}`];
       if(!l.online) parts.push('（當時離線）');
       if(l.visibility!=='visible') parts.push(`（分頁狀態:${l.visibility}）`);
+      if(l.extra === 'gpt-link mirror updated') parts.push('填表副本已更新');
+      else if(String(l.extra||'').startsWith('push confirmed')) parts.push('Google Drive 已儲存');
+      else if(l.extra === 'gpt-link') parts.push('填表副本');
+      else if(l.extra === 'sync-auth') parts.push('Google 授權');
+      else if(l.success) parts.push('本機已儲存');
       if(l.error) parts.push(`錯誤: ${l.error}`);
       return parts.join(' ');
     });
     const text = lines.join('\n');
     bodyHtml = `
       <p style="font-size:12.5px;color:var(--ink-soft);margin-bottom:6px;">共 ${log.length} 筆紀錄，其中 ${failCount} 筆失敗。</p>
-      <textarea readonly style="height:220px;font-family:'IBM Plex Mono',monospace;font-size:11px;">${text}</textarea>
+      <textarea readonly style="height:220px;font-family:'IBM Plex Mono',monospace;font-size:11px;">${text.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</textarea>
       <button type="button" id="copySaveLogBtn" class="tag-add-btn" style="margin-top:6px;">複製紀錄</button>
     `;
   }
@@ -9386,7 +9392,8 @@ document.getElementById('gptLinkMenuItem').addEventListener('click', async ()=>{
   if(!confirm('這會建立一份「一般人只要有連結就能查看」的Kleo資料副本，用來讓GPT之類的外部工具讀取最新資料。\n\n這份副本會跟著每次同步自動更新，且任何拿到連結的人都能看到裡面的健康記錄內容（不只GPT）。\n\n確定要繼續嗎？')) return;
   try{
     const fileId = await ensurePublicMirrorIsShared();
-    await pushToPublicMirror(buildSyncEnvelope()); // populate it right now, don't wait for the next sync
+    const result = await pushToPublicMirror(buildSyncEnvelope());
+    if(!result.ok) throw new Error('填表副本未更新');
     const link = `https://drive.google.com/uc?export=download&id=${fileId}`;
     prompt('已建立/確認公開連結，複製這個網址給GPT：', link);
   }catch(e){
@@ -9419,7 +9426,18 @@ function updateAuthUI(signedIn, extra){
   }
 }
 
-let isManualAuthAttempt = false;
+function clearDriveAuth(){
+  gAccessToken = null;
+  driveFileId = null;
+  clearTimeout(drivePushTimer);
+  try{ sessionStorage.removeItem(TOKEN_CACHE_KEY); }catch(e){}
+}
+function showDriveAuthFailure(message){
+  clearDriveAuth();
+  logSaveActivity(false, message, 'sync-auth');
+  updateAuthUI(false);
+  statusSub.textContent = '本機紀錄已保留 · ' + message;
+}
 
 const TOKEN_CACHE_KEY = 'kleo-google-token-cache';
 function getCachedToken(){
@@ -9450,10 +9468,15 @@ function initGoogleAuth(){
   gTokenClient = google.accounts.oauth2.initTokenClient({
     client_id: GOOGLE_CLIENT_ID,
     scope: DRIVE_SCOPE,
+    error_callback: ({type})=>{
+      const msg = type === 'popup_closed' ? 'Google 登入已關閉，請再點「同步」'
+        : type === 'popup_failed_to_open' ? 'Google 登入視窗未開啟，請允許彈出視窗後再點「同步」'
+        : 'Google 登入未完成，請再點「同步」';
+      showDriveAuthFailure(msg);
+    },
     callback: async (resp)=>{
-      if(resp.error){
-        alert('Google 登入失敗：' + resp.error);
-        updateAuthUI(false);
+      if(resp.error || !resp.access_token){
+        showDriveAuthFailure('Google 登入未完成，請再點「同步」');
         return;
       }
       gAccessToken = resp.access_token;
@@ -9475,6 +9498,7 @@ document.getElementById('localSaveBtn').addEventListener('click', ()=>{
   }
 });
 googleAuthBtn.addEventListener('click', ()=>{
+  if(isSyncing) return;
   if(!gTokenClient){ alert('Google 登入元件尚未載入完成，請稍後再試。'); return; }
   const cached = getCachedToken();
   if(cached){
@@ -9482,7 +9506,13 @@ googleAuthBtn.addEventListener('click', ()=>{
     updateAuthUI(true, '同步中…');
     syncFromDriveOnLogin();
   } else {
-    gTokenClient.requestAccessToken({ prompt: gAccessToken ? '' : 'consent' });
+    clearDriveAuth();
+    try{
+      const hasAuthorized = localStorage.getItem('kleo-google-authorized') === '1';
+      gTokenClient.requestAccessToken({ prompt: hasAuthorized ? '' : 'consent' });
+    }catch(e){
+      showDriveAuthFailure('Google 登入未啟動，請再點「同步」');
+    }
   }
 });
 
@@ -9491,7 +9521,15 @@ async function driveApiFetch(url, options={}){
   const controller = new AbortController();
   const timeoutId = setTimeout(()=> controller.abort(), 20000); // 20s — a hung request should surface as an explicit error, not sit forever with no feedback
   try{
-    return await fetch(url, Object.assign({}, options, { headers, signal: controller.signal }));
+    const tokenAtStart = gAccessToken;
+    const response = await fetch(url, Object.assign({}, options, { headers, signal: controller.signal }));
+    if(response.status === 401 && gAccessToken === tokenAtStart){
+      const err = new Error('Google 授權已失效，請再點「同步」重新登入');
+      err.requiresDriveAuth = true;
+      clearDriveAuth();
+      throw err;
+    }
+    return response;
   }catch(e){
     if(e.name==='AbortError') throw new Error('請求逾時（20秒內沒有回應），請檢查網路連線');
     throw e;
@@ -9504,8 +9542,10 @@ async function searchDriveFiles(){
   const searchUrl = 'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=' +
     encodeURIComponent(`name='${DRIVE_FILE_NAME}'`) + '&fields=files(id,modifiedTime,size)';
   const res = await driveApiFetch(searchUrl);
+  if(!res.ok) throw new Error(`找不到同步檔案清單（HTTP ${res.status}）`);
   const json = await res.json();
-  return (json && json.files) || [];
+  if(!Array.isArray(json?.files)) throw new Error('無法讀取同步檔案清單');
+  return json.files;
 }
 async function findOrCreateDriveFile(){
   let files = await searchDriveFiles();
@@ -9545,7 +9585,9 @@ async function findOrCreateDriveFile(){
     headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
     body
   });
+  if(!createRes.ok) throw new Error(`無法建立同步檔案（HTTP ${createRes.status}）`);
   const createJson = await createRes.json();
+  if(!createJson?.id) throw new Error('無法確認同步檔案已建立');
   driveFileId = createJson.id;
   return true; // brand new file created just now
 }
@@ -9825,7 +9867,6 @@ async function syncFromDriveOnLogin(){
         const newTs = Date.now();
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
         localStorage.setItem('kleo-last-modified', String(newTs));
-        localStorage.setItem(LAST_SYNCED_KEY, String(newTs));
         if(remoteEnvelope.supplies){
           // Merge per-item timestamps; never use Math.min(local,remote),
           // which erased a real restock whenever a stale device still had 0.
@@ -9896,9 +9937,9 @@ async function syncFromDriveOnLogin(){
         applyRemoteLockStates(remoteEnvelope.lockStates);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
         render();
+        updateAuthUI(true, '已合併多裝置的異動，正在上傳…');
+        await pushToDrive(true);
         isSyncing = false;
-        pushToDrive(true);
-        updateAuthUI(true, '已自動合併多裝置的異動內容');
         return;
       } else if(remoteLastModified > localLastModified){
         // Cloud version is newer than this device's copy: replace local with cloud version.
@@ -9962,23 +10003,20 @@ async function syncFromDriveOnLogin(){
         localStorage.setItem('kleo-last-modified', String(remoteLastModified));
         localStorage.setItem(LAST_SYNCED_KEY, String(remoteLastModified));
         render();
-        updateAuthUI(true, '已從雲端更新為最新版本');
-        pushToPublicMirror(remoteEnvelope); // keep the GPT-readable copy current even on a pure pull
+        await finishDriveSync('已從雲端更新', remoteEnvelope);
       } else {
         // This device's copy is newer or equal: push it up so the cloud catches up
-        localStorage.setItem(LAST_SYNCED_KEY, String(localLastModified));
-        updateAuthUI(true, '本機已是最新');
+        updateAuthUI(true, '正在上傳本機紀錄…');
+        await pushToDrive(true);
         isSyncing = false;
-        pushToDrive(true);
         return;
       }
     } else if(justCreated){
       // Genuinely a brand-new file we just created ourselves in this same call —
       // safe to treat local data as the source of truth.
-      localStorage.setItem(LAST_SYNCED_KEY, String(localLastModified));
-      updateAuthUI(true, '已連接');
+      updateAuthUI(true, '正在上傳本機紀錄…');
+      await pushToDrive(true);
       isSyncing = false;
-      pushToDrive(true);
       return;
     } else {
       // An existing cloud file was found, but we couldn't fetch/parse it just now.
@@ -9993,8 +10031,11 @@ async function syncFromDriveOnLogin(){
   }catch(e){
     console.error('Drive sync error during ' + syncPhase, e);
     const msg = e && e.message ? e.message : '未知錯誤';
-    logSaveActivity(false, `${syncPhase}: ${msg}`.slice(0,200), 'pull-exception');
-    updateAuthUI(true, `⚠️ 同步失敗｜${syncPhase}：${msg}`);
+    if(e.requiresDriveAuth) showDriveAuthFailure(msg);
+    else {
+      logSaveActivity(false, `${syncPhase}: ${msg}`.slice(0,200), 'pull-exception');
+      updateAuthUI(true, `⚠️ 同步失敗｜${syncPhase}：${msg}`);
+    }
   }
   isSyncing = false;
 }
@@ -10008,8 +10049,10 @@ async function findOrCreatePublicMirrorFile(){
   const q = 'https://www.googleapis.com/drive/v3/files?q=' +
     encodeURIComponent(`name='${PUBLIC_MIRROR_NAME}' and trashed=false`) + '&fields=files(id)';
   const res = await driveApiFetch(q);
+  if(!res.ok) throw new Error(`無法讀取填表副本清單（HTTP ${res.status}）`);
   const json = await res.json();
-  const files = (json && json.files) || [];
+  if(!Array.isArray(json?.files)) throw new Error('無法辨識填表副本清單');
+  const files = json.files;
   if(files.length > 0){
     publicMirrorFileId = files[0].id;
   } else {
@@ -10026,7 +10069,9 @@ async function findOrCreatePublicMirrorFile(){
       headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body
     });
+    if(!createRes.ok) throw new Error(`無法建立填表副本（HTTP ${createRes.status}）`);
     const createJson = await createRes.json();
+    if(!createJson?.id) throw new Error('無法確認填表副本已建立');
     publicMirrorFileId = createJson.id;
   }
   localStorage.setItem('kleo-public-mirror-file-id', publicMirrorFileId);
@@ -10035,44 +10080,31 @@ async function findOrCreatePublicMirrorFile(){
 async function pushToPublicMirror(envelope){
   try{
     const fileId = await findOrCreatePublicMirrorFile();
-    if(!fileId) return;
-    let res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
+    if(!fileId) throw new Error('無法確認填表副本檔案');
+    const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(envelope)
     });
-    if(res.status===404){
-      // The cached file id points at something that no longer exists (e.g.
-      // the mirror file got deleted on Drive) — without this, every future
-      // sync would keep failing against the same stale id forever. Clear the
-      // cache, create a fresh file, and retry once.
-      logSaveActivity(false, 'public mirror file missing (404) — recreating', 'gpt-link');
-      localStorage.removeItem('kleo-public-mirror-file-id');
-      publicMirrorFileId = null;
-      const newFileId = await findOrCreatePublicMirrorFile();
-      if(newFileId){
-        try{
-          await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${newFileId}/permissions`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ role: 'reader', type: 'anyone' })
-          });
-        }catch(e){ /* if this fails, the content still gets written below; the person can re-run "取得GPT讀取連結" to fix sharing */ }
-        res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${newFileId}?uploadType=media`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(envelope)
-        });
-      }
-    }
     if(!res.ok){
       logSaveActivity(false, `public mirror push failed: HTTP ${res.status}`, 'gpt-link');
-    } else {
-      logSaveActivity(true, undefined, 'gpt-link mirror updated');
+      return {ok:false};
     }
+    logSaveActivity(true, undefined, 'gpt-link mirror updated');
+    return {ok:true};
   }catch(e){
     console.error('push to public mirror failed (main sync still succeeded)', e);
     logSaveActivity(false, `public mirror push threw: ${e && e.message}`, 'gpt-link');
+    return {ok:false, requiresDriveAuth:!!e.requiresDriveAuth};
+  }
+}
+async function finishDriveSync(mainStatus, envelope){
+  updateAuthUI(true, mainStatus + ' · 正在更新填表副本…');
+  const mirror = await pushToPublicMirror(envelope);
+  if(mirror.requiresDriveAuth){
+    showDriveAuthFailure('雲端已儲存，但填表副本未更新；請再點「同步」重新登入');
+  }else{
+    updateAuthUI(true, mainStatus + (mirror.ok ? ' · 填表副本已更新' : ' · 填表副本未更新'));
   }
 }
 async function ensurePublicMirrorIsShared(){
@@ -10187,15 +10219,17 @@ function pushToDrive(immediate){
       localStorage.setItem(LAST_SYNCED_KEY, String(lastModified));
       logSaveActivity(true, undefined, `push confirmed, remote modifiedTime=${confirmedTime||'unknown'}`);
       const timeLabel = confirmedTime ? new Date(confirmedTime).toLocaleTimeString('zh-TW') : new Date().toLocaleTimeString('zh-TW');
-      updateAuthUI(true, '已同步 ' + timeLabel + (confirmedTime ? '（雲端已確認）' : ''));
-      pushToPublicMirror(envelope); // fire-and-forget: keep the GPT-readable copy current too
+      await finishDriveSync('已同步 ' + timeLabel + (confirmedTime ? '（雲端已確認）' : ''), envelope);
     }catch(e){
       console.error('push to drive failed', e);
-      logSaveActivity(false, `push threw: ${e && e.message}`, 'push');
-      updateAuthUI(true, '⚠️ 同步失敗（網路問題），本機資料仍保留，請稍後再試');
+      if(e.requiresDriveAuth) showDriveAuthFailure(e.message);
+      else {
+        logSaveActivity(false, `push threw: ${e && e.message}`, 'push');
+        updateAuthUI(true, '⚠️ 同步失敗：' + (e.message || '網路問題') + '；本機資料仍保留');
+      }
     }
   };
-  if(immediate){ doPush(); }
+  if(immediate){ return doPush(); }
   else { drivePushTimer = setTimeout(doPush, 800); }
 }
 
