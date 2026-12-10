@@ -9516,10 +9516,10 @@ googleAuthBtn.addEventListener('click', ()=>{
   }
 });
 
-async function driveApiFetch(url, options={}){
+async function driveApiFetch(url, options={}, timeoutMs=20000){
   const headers = Object.assign({}, options.headers, { 'Authorization': 'Bearer ' + gAccessToken });
   const controller = new AbortController();
-  const timeoutId = setTimeout(()=> controller.abort(), 20000); // 20s — a hung request should surface as an explicit error, not sit forever with no feedback
+  const timeoutId = setTimeout(()=> controller.abort(), timeoutMs);
   try{
     const tokenAtStart = gAccessToken;
     const response = await fetch(url, Object.assign({}, options, { headers, signal: controller.signal }));
@@ -9531,7 +9531,7 @@ async function driveApiFetch(url, options={}){
     }
     return response;
   }catch(e){
-    if(e.name==='AbortError') throw new Error('請求逾時（20秒內沒有回應），請檢查網路連線');
+    if(e.name==='AbortError') throw new Error(`請求逾時（${timeoutMs / 1000} 秒內沒有回應）`);
     throw e;
   }finally{
     clearTimeout(timeoutId);
@@ -10085,7 +10085,7 @@ async function pushToPublicMirror(envelope){
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(envelope)
-    });
+    }, 120000); // This photo-inclusive copy can take substantially longer than a metadata call.
     if(!res.ok){
       logSaveActivity(false, `public mirror push failed: HTTP ${res.status}`, 'gpt-link');
       return {ok:false};
