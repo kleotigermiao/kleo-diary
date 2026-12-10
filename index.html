@@ -1317,9 +1317,10 @@ async function load(){
     await initPhotoCache();
     const migratedCount = await migrateEmbeddedPhotos();
     if(migratedCount>0) console.log(`已將 ${migratedCount} 張照片搬到 IndexedDB，釋放本機儲存空間`);
-    render(); // now that photos are available, refresh so thumbnails actually show up
+    refreshDiaryThumbnails(); // only update photos, not the entire page after loading
   }catch(e){
     console.error('IndexedDB photo storage unavailable, falling back to embedded photos:', e);
+    refreshDiaryThumbnails();
   }
 }
 const SAVE_LOG_KEY = 'kleo-save-log-v1';
@@ -1851,7 +1852,7 @@ function gramsEatenInPastHours(dateStr, time, hoursBack){
   });
   return totalGrams;
 }
-function previousGlucoseReading(dateStr, time, excludeIdx, meter){
+function previousGlucoseReading(dateStr, time, excludeIdx, meter, sortedDates){
   // Find the chronologically most recent glucose reading strictly before this
   // one, from the SAME meter only (AlphaTrak and PetTest readings shouldn't
   // be compared against each other for a rise/fall delta — different meters
@@ -1866,8 +1867,9 @@ function previousGlucoseReading(dateStr, time, excludeIdx, meter){
     if(e.time < time && (bestTime===null || e.time>bestTime)){ best = e; bestTime = e.time; }
   });
   if(best) return best;
-  const priorDates = Object.keys(data).filter(d=>d<dateStr).sort().reverse();
+  const priorDates = sortedDates || Object.keys(data).sort().reverse();
   for(const d of priorDates){
+    if(d>=dateStr) continue;
     const list = (data[d] && data[d].glucose) || [];
     let dayBest = null, dayBestTime = null;
     list.forEach(e=>{
@@ -1879,7 +1881,7 @@ function previousGlucoseReading(dateStr, time, excludeIdx, meter){
   }
   return null;
 }
-function hoursSinceLastInsulin(dateStr, time){
+function hoursSinceLastInsulin(dateStr, time, sortedDates){
   // Search backward from this glucose reading's moment: same day earlier, then
   // previous days, for the most recent insulin entry with a valid time.
   const targetTs = new Date(dateStr+'T'+time+':00').getTime();
@@ -1892,8 +1894,9 @@ function hoursSinceLastInsulin(dateStr, time){
   });
   if(bestTs===null){
     // fall back to scanning previous days (most recent first), stop once found
-    const priorDates = Object.keys(data).filter(d=>d<dateStr).sort().reverse();
+    const priorDates = sortedDates || Object.keys(data).sort().reverse();
     for(const d of priorDates){
+      if(d>=dateStr) continue;
       const list = (data[d] && data[d].insulin) || [];
       let dayBest = null;
       list.forEach(ie=>{
@@ -1908,13 +1911,13 @@ function hoursSinceLastInsulin(dateStr, time){
   const hours = (targetTs - bestTs) / 3600000;
   return hours>=0 ? hours : null;
 }
-function renderRowHtml(dateStr, cat, e, idx){
+function renderRowHtml(dateStr, cat, e, idx, sortedDates, deferPhotos=false){
   let valHtml = '';
   if(cat==='glucose'){
     const trendArrow = TREND_ARROWS[e.trend] || '';
-    const hoursSince = hoursSinceLastInsulin(dateStr, e.time);
+    const hoursSince = hoursSinceLastInsulin(dateStr, e.time, sortedDates);
     const hoursHtml = hoursSince!=null ? ` <span style="font-size:11px;color:var(--ink-soft);">(+${hoursSince.toFixed(1)}h)</span>` : '';
-    const prev = previousGlucoseReading(dateStr, e.time, idx, e.meter);
+    const prev = previousGlucoseReading(dateStr, e.time, idx, e.meter, sortedDates);
     let deltaHtml = '';
     if(prev && typeof prev.value==='number' && prev.value>0){
       const delta = e.value - prev.value;
@@ -1969,7 +1972,9 @@ function renderRowHtml(dateStr, cat, e, idx){
     const match=(e.note||'').match(/（(本次進食 [^（）]+)）$/);
     if(match)valHtml=`<strong>${escapeHtml(match[1])}</strong><br><span style="font-size:11px;color:var(--ink-soft);">${escapeHtml((e.note||'').slice(0,match.index))}</span>`;
   }
-  const thumbHtml = getEntryPhotos(e).map(p=>`<img class="thumb" src="${p}" data-photo="${p}">`).join('');
+  const thumbHtml = (deferPhotos ? getEntryPhotoValues(e) : getEntryPhotos(e)).map((p,i)=>deferPhotos
+    ? `<img class="thumb" decoding="async" data-diary-photo="${i}" data-photo-date="${dateStr}" data-photo-cat="${cat}" data-photo-entry="${idx}">`
+    : `<img class="thumb" loading="lazy" decoding="async" src="${p}">`).join('');
   const timeHtml = (cat==='mood' || cat==='appetite' || (cat==='noteEntries' && e.showTime===false)) ? '' : `<span class="time">${e.time}</span>`;
   const mergeFlagHtml = e._mergeFlag ? `<button class="merge-flag-btn" data-date="${dateStr}" data-cat="${cat}" data-idx="${idx}" title="這筆是多裝置合併時新出現的，點擊確認無誤後可以清除這個標記">⚠️</button>` : '';
   return `<div class="row">
@@ -2657,7 +2662,7 @@ function openPlannedMealDialog(dateStr,key){
   overlay.querySelector('.planned-cancel').onclick=()=>finish('cancelled');
 }
 
-function renderDayRows(dateStr, day){
+function renderDayRows(dateStr, day, sortedDates, deferPhotos=false){
   const cats = ['mood','appetite','food','water','glucose','weight','respRate','bloodKetone','urinalysis','insulin','urine','stool','vomit','med','noteEntries'];
   const all = [];
   cats.forEach(cat=>{
@@ -2666,7 +2671,7 @@ function renderDayRows(dateStr, day){
     });
   });
   all.sort((a,b)=> a.time.localeCompare(b.time));
-  return all.map(item => renderRowHtml(dateStr, item.cat, item.entry, item.idx)).join('');
+  return all.map(item => renderRowHtml(dateStr, item.cat, item.entry, item.idx, sortedDates, deferPhotos)).join('');
 }
 
 function escapeHtml(s){
@@ -2815,9 +2820,62 @@ function openBatchLockDialog(){
     close(); setDaysLockedBatch(targets,true);
   });
 }
+// Do not put full-size base64 images into the history markup. Load only
+// thumbnails near the viewport; editing, gallery and backups keep full photos.
+let diaryThumbObserver = null;
+let diaryPhotosReady = false;
+function refreshDiaryThumbnails(){
+  diaryPhotosReady = true;
+  const root = document.getElementById('main');
+  if(root) observeDiaryThumbnails(root);
+}
+function resolveDiaryThumbnail(img){
+  const {photoDate, photoCat, photoEntry, diaryPhoto} = img.dataset;
+  const p = getEntryPhotoValues(data[photoDate]?.[photoCat]?.[Number(photoEntry)])[Number(diaryPhoto)];
+  return isPhotoRef(p) ? photoCache.get(p) : p;
+}
+function loadDiaryThumbnail(img){
+  const src = resolveDiaryThumbnail(img);
+  if(src && !img.hasAttribute('src')) img.src = src;
+  return src;
+}
+function observeDiaryThumbnails(root){
+  diaryThumbObserver?.disconnect();
+  diaryThumbObserver = null;
+  const pending = root.querySelectorAll('[data-diary-photo]:not([src])');
+  if(typeof IntersectionObserver === 'function' && pending.length){
+    const observer = new IntersectionObserver(entries=>{
+      for(const entry of entries){
+        if(entry.isIntersecting && entry.target.isConnected){
+          if(loadDiaryThumbnail(entry.target) || diaryPhotosReady) observer.unobserve(entry.target);
+        }
+      }
+    }, {rootMargin:'240px 0px'});
+    diaryThumbObserver = observer;
+    pending.forEach(img=>observer.observe(img));
+  }else{
+    pending.forEach(img=>{
+      img.loading = 'lazy';
+      loadDiaryThumbnail(img);
+    });
+  }
+}
+function bindDiaryThumbnails(root){
+  root.querySelectorAll('[data-diary-photo]').forEach(img=>{
+    img.addEventListener('click', ()=>{
+      const src = loadDiaryThumbnail(img);
+      if(!src) return;
+      document.getElementById('lightboxImg').src = src;
+      document.getElementById('lightbox').classList.add('open');
+    });
+  });
+  observeDiaryThumbnails(root);
+}
 let renderedDaysLimit = 30; // how many of the most recent days are currently rendered
 function render(){
   const main = document.getElementById('main');
+  diaryThumbObserver?.disconnect();
+  diaryThumbObserver = null;
   const openDayCurve = main.querySelector('#homeDayCurve')?.open;
   const dayCurveMeter = main.querySelector('#homeDayCurveMeter')?.value;
   if(!data[todayStr()]){
@@ -2836,7 +2894,7 @@ function render(){
     <div id="homeDayCurveBody" style="padding-bottom:12px;"></div>
   </details>` + dates.map((dateStr, idx)=>{
     const day = data[dateStr];
-    const rowsHtml = renderDayRows(dateStr, day);
+    const rowsHtml = renderDayRows(dateStr, day, allDates, true);
     const plannedMealsHtml = buildPlannedMealHtml(dateStr,day);
     const foodStats = computeFoodStats(day);
     const foodStatsKeys = Object.keys(foodStats);
@@ -2945,12 +3003,7 @@ function render(){
       openSheetForEdit(date, cat, parseInt(idx));
     });
   });
-  main.querySelectorAll('.thumb').forEach(img=>{
-    img.addEventListener('click', ()=>{
-      document.getElementById('lightboxImg').src = img.dataset.photo;
-      document.getElementById('lightbox').classList.add('open');
-    });
-  });
+  bindDiaryThumbnails(main);
   main.querySelectorAll('.note-edit-btn').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       openSheetForEditNote(btn.dataset.date);
@@ -3285,12 +3338,13 @@ const photoPreviewGrid = document.getElementById('photoPreviewGrid');
 const clearPhotoBtn = document.getElementById('clearPhoto');
 let currentPhotos = [];
 
-function getEntryPhotos(entry){
+function getEntryPhotoValues(entry){
   if(!entry) return [];
-  let arr = [];
-  if(Array.isArray(entry.photos)) arr = entry.photos;
-  else if(entry.photo) arr = [entry.photo];
-  return arr.map(p => isPhotoRef(p) ? photoCache.get(p) : p).filter(Boolean);
+  if(Array.isArray(entry.photos)) return entry.photos;
+  return entry.photo ? [entry.photo] : [];
+}
+function getEntryPhotos(entry){
+  return getEntryPhotoValues(entry).map(p => isPhotoRef(p) ? photoCache.get(p) : p).filter(Boolean);
 }
 
 function renderPhotoPreview(){
@@ -8045,7 +8099,7 @@ function openCalDayMenu(dateStr){
     : '';
   const allDatesSorted = Object.keys(data).sort().reverse();
   const idx = allDatesSorted.indexOf(dateStr);
-  const rowsHtml = day ? renderDayRows(dateStr, day) : '<p style="padding:16px;color:var(--ink-soft);">這天沒有任何記錄。</p>';
+  const rowsHtml = day ? renderDayRows(dateStr, day, allDatesSorted) : '<p style="padding:16px;color:var(--ink-soft);">這天沒有任何記錄。</p>';
   const notesHtml = day && day.notes ? `<div class="notes-row"><div class="notes-text">${escapeHtml(day.notes).replace(/\n/g,'<br>')}</div></div>` : '';
   box.innerHTML = `
     <button type="button" id="dayFloatCloseBtn" style="position:absolute;top:10px;right:10px;background:none;border:none;font-size:20px;color:var(--ink-soft);cursor:pointer;z-index:2;">✕</button>
@@ -10077,14 +10131,14 @@ async function findOrCreatePublicMirrorFile(){
   localStorage.setItem('kleo-public-mirror-file-id', publicMirrorFileId);
   return publicMirrorFileId;
 }
-async function pushToPublicMirror(envelope){
+async function pushToPublicMirror(envelope, serializedEnvelope){
   try{
     const fileId = await findOrCreatePublicMirrorFile();
     if(!fileId) throw new Error('無法確認填表副本檔案');
     const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(envelope)
+      body: serializedEnvelope ?? JSON.stringify(envelope)
     }, 120000); // This photo-inclusive copy can take substantially longer than a metadata call.
     if(!res.ok){
       logSaveActivity(false, `public mirror push failed: HTTP ${res.status}`, 'gpt-link');
@@ -10098,9 +10152,9 @@ async function pushToPublicMirror(envelope){
     return {ok:false, requiresDriveAuth:!!e.requiresDriveAuth};
   }
 }
-async function finishDriveSync(mainStatus, envelope){
+async function finishDriveSync(mainStatus, envelope, serializedEnvelope){
   updateAuthUI(true, mainStatus + ' · 正在更新填表副本…');
-  const mirror = await pushToPublicMirror(envelope);
+  const mirror = await pushToPublicMirror(envelope, serializedEnvelope);
   if(mirror.requiresDriveAuth){
     showDriveAuthFailure('雲端已儲存，但填表副本未更新；請再點「同步」重新登入');
   }else{
@@ -10191,10 +10245,11 @@ function pushToDrive(immediate){
       }
       const envelope = buildSyncEnvelope();
       const lastModified = envelope._meta.lastModified;
+      const serializedEnvelope = JSON.stringify(envelope);
       const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=media&fields=modifiedTime,size`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(envelope)
+        body: serializedEnvelope
       });
       if(!res.ok){
         // The request went out but Google rejected it (expired token, quota,
@@ -10219,7 +10274,7 @@ function pushToDrive(immediate){
       localStorage.setItem(LAST_SYNCED_KEY, String(lastModified));
       logSaveActivity(true, undefined, `push confirmed, remote modifiedTime=${confirmedTime||'unknown'}`);
       const timeLabel = confirmedTime ? new Date(confirmedTime).toLocaleTimeString('zh-TW') : new Date().toLocaleTimeString('zh-TW');
-      await finishDriveSync('已同步 ' + timeLabel + (confirmedTime ? '（雲端已確認）' : ''), envelope);
+      await finishDriveSync('已同步 ' + timeLabel + (confirmedTime ? '（雲端已確認）' : ''), envelope, serializedEnvelope);
     }catch(e){
       console.error('push to drive failed', e);
       if(e.requiresDriveAuth) showDriveAuthFailure(e.message);
