@@ -128,3 +128,99 @@ export async function applyChanges(remote, delta){
   checkEnvelope(result);
   return result;
 }
+
+function validateHash(h){
+  if(typeof h!=='string' || !hashRE.test(h)) throw new Error('invalid content hash');
+}
+const unitPrefix='kleo-incremental-preview-v1-';
+export function makePrivateDriveStore(driveFetch){
+  const host='https://www.googleapis.com', fields='nextPageToken,incompleteSearch,files(id,name,sha256Checksum)';
+  const prefix=(namespace,kind)=>{validateHash(namespace);if(!['photo','delta'].includes(kind))throw Error('invalid kind');return unitPrefix+namespace+'-'+kind+'-';};
+  async function list(namespace,kind,key){
+    const start=prefix(namespace,kind);
+    if(key!==undefined)validateHash(key);
+    const filter=key===undefined?`name contains '${start}'`:`name = '${start+key}'`;
+    const files=[];let cursor;
+    const visited=new Set();
+    do{
+      const query=new URLSearchParams({spaces:'appDataFolder',q:filter,fields,pageSize:'1000'});
+      if(cursor)query.set('pageToken',cursor);
+      const res=await driveFetch(host+'/drive/v3/files?'+query,{cache:'no-store'});
+      if(!res.ok)throw Error('Drive listing failed: '+res.status);
+      const payload=await res.json();
+      if(!Array.isArray(payload.files)||payload.incompleteSearch)throw Error('Drive listing incomplete');
+      for(const file of payload.files){
+        if(!file.name?.startsWith(start) || !hashRE.test(file.name.slice(start.length)))continue;
+        if(typeof file.id!=='string' || !/^[\w-]+$/.test(file.id))throw Error('invalid Drive id');
+        if(file.sha256Checksum!==file.name.slice(start.length))throw Error('Drive index reports damaged blob');
+        files.push(file);
+      }
+      cursor=payload.nextPageToken;
+      if(visited.has(cursor))throw Error('Drive listing loop');
+      visited.add(cursor);
+    }while(cursor);
+    return files;
+  }
+  async function get(namespace,kind,key){
+    const files=await list(namespace,kind,key);
+    if(!files.length) throw Error('Drive blob not visible');
+    const res=await driveFetch(host+'/drive/v3/files/'+files[0].id+'?alt=media',{cache:'no-store'});
+    if(!res.ok) throw Error('Drive read failed: '+res.status);
+    const body=await res.text();
+    if(await sha(body)!==key)throw Error('Drive blob checksum did not match');
+    return body;
+  }
+  async function put(namespace,kind,key,body){
+    validateHash(key);
+    if(await sha(body)!==key)throw Error('invalid body checksum');
+    if((await list(namespace,kind,key)).length)return;
+    // The scheduled sheet mirror is never used here; the appData file can't be shared.
+    // Prototype requests are capped at the documented multipart size.
+    if(new TextEncoder().encode(body).byteLength>4_500_000)throw Error('large blob requires resumable upload');
+    const boundary='kleo_'+crypto.randomUUID();
+    const name=prefix(namespace,kind)+key;
+    const metadata={name,parents:['appDataFolder'],mimeType:'application/octet-stream'};
+    const multipart=`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n${body}\r\n--${boundary}--`;
+    const res=await driveFetch(host+'/upload/drive/v3/files?uploadType=multipart&fields=id,name,sha256Checksum',{method:'POST',headers:{'Content-Type':`multipart/related; boundary=${boundary}`},body:multipart});
+    if(!res.ok)throw Error('Drive append failed: '+res.status);
+    const saved=await res.json();
+    if(saved.name!==name || saved.sha256Checksum!==key)throw Error('could not confirm Drive write');
+  }
+  return {put,get,list:async(namespace,kind)=>new Set((await list(namespace,kind)).map(f=>f.sha256Checksum))};
+}
+export async function syncNamespace(index){checkEnvelope(index);return sha(canonical(index));}
+export async function publishDelta(store, namespace, observed, plan){
+  for(const [key,body] of plan.files)await store.put(namespace,'photo',key,body);
+  if(!plan.delta.ops.length)return null;
+  const parentIds=[...observed].sort();
+  parentIds.forEach(validateHash);
+  const body=canonical({parents:parentIds,delta:plan.delta});
+  const key=await sha(body);
+  await store.put(namespace,'delta',key,body);
+  return key;
+}
+export async function replayDeltas(store, knownBase){
+  const namespace=await syncNamespace(knownBase);
+  const observed=await store.list(namespace,'delta');
+  const pending=new Map();
+  for(const key of [...observed].sort()){
+    validateHash(key);
+    const wire=await store.get(namespace,'delta',key);
+    if(await sha(wire)!==key)throw Error('journal checksum did not match');
+    const item=JSON.parse(wire);
+    if(!Array.isArray(item.parents) || item.parents.some(p=>!observed.has(p)))throw Error('journal history incomplete');
+    pending.set(key,item);
+  }
+  const accepted=new Set();
+  let current=knownBase;
+  while(pending.size){
+    let advanced=false;
+    for(const [key,item] of pending){
+      if(!item.parents.every(p=>accepted.has(p)))continue;
+      current=await applyChanges(current,item.delta);
+      accepted.add(key);pending.delete(key);advanced=true;
+    }
+    if(!advanced)throw Error('journal history incomplete');
+  }
+  return {index:current,observed,namespace};
+}
