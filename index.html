@@ -912,6 +912,7 @@ textarea{resize:vertical; min-height:64px;}
           <button type="button" class="more-menu-item" id="suppliesBtn">庫存</button>
           <button type="button" class="more-menu-item" id="kcalSettingsMenuItem">熱量設定</button>
           <button type="button" class="more-menu-item" id="feedingPlanMenuItem">餵食計畫</button>
+          <button type="button" class="more-menu-item" id="foodArchiveMenuItem">食物封存</button>
           <button type="button" class="more-menu-item" id="wetFoodWeighMenuItem">🥣 罐頭秤重</button>
           <button type="button" class="more-menu-item" id="sopMenuItem">照護 SOP</button>
           <button type="button" class="more-menu-item" id="batchLockMenuItem">🔒 批次鎖定／解鎖</button>
@@ -1732,6 +1733,73 @@ function loadFoodTypes(){ return loadTagsGeneric(FOOD_TYPES_KEY, Object.keys(FOO
 function saveFoodTypes(types){ saveTagsGeneric(FOOD_TYPES_KEY, types); }
 function loadFoodBrands(type){ return loadTagsGeneric('kleo-food-brands-'+type, FOOD_OPTIONS[type] || []); }
 function saveFoodBrands(type, brands){ saveTagsGeneric('kleo-food-brands-'+type, brands); }
+const FOOD_ARCHIVE_KEY = 'kleo-food-archive-v1';
+const foodArchiveId = (type,brand)=>JSON.stringify([type,brand]);
+function parseFoodArchive(raw){
+  try{
+    const value=JSON.parse(raw||'{}');
+    return Object.fromEntries(Object.entries(value||{}).filter(([key,row])=>
+      key.startsWith('[')&&typeof row?.archived==='boolean'&&Number.isFinite(row.at)));
+  }catch(e){return {};}
+}
+function mergeFoodArchiveStorage(raw){
+  const local=parseFoodArchive(localStorage.getItem(FOOD_ARCHIVE_KEY));
+  const remote=parseFoodArchive(raw);
+  for(const [key,next] of Object.entries(remote)){
+    const old=local[key];
+    if(!old||next.at>old.at||next.at===old.at&&!next.archived) local[key]=next;
+  }
+  localStorage.setItem(FOOD_ARCHIVE_KEY,JSON.stringify(local));
+}
+function foodIsArchived(type,brand){
+  return parseFoodArchive(localStorage.getItem(FOOD_ARCHIVE_KEY))[foodArchiveId(type,brand)]?.archived===true;
+}
+function activeFoodBrands(type,keep=''){
+  const archive=parseFoodArchive(localStorage.getItem(FOOD_ARCHIVE_KEY));
+  const brands=loadFoodBrands(type).filter(brand=>!archive[foodArchiveId(type,brand)]?.archived||brand===keep);
+  if(keep&&!brands.includes(keep))brands.unshift(keep); // Existing plan / history stays selectable.
+  return brands;
+}
+function setFoodArchived(type,brand,archived){
+  const state=parseFoodArchive(localStorage.getItem(FOOD_ARCHIVE_KEY));
+  const key=foodArchiveId(type,brand);
+  const syncStamp='kleo-last-modified';
+  const at=Math.max(Date.now(),1+(state[key]?.at||0),1+(Number(localStorage.getItem(syncStamp))||0));
+  state[key]={archived,at}; // Keep restore markers to prevent stale devices from re-archiving.
+  localStorage.setItem(FOOD_ARCHIVE_KEY,JSON.stringify(state));
+  localStorage.setItem(syncStamp,String(at)); // No upload until the next manual sync.
+}
+function showFoodArchiveModal(){
+  const overlay=document.createElement('div'),panel=document.createElement('div');
+  overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:300;display:flex;align-items:center;justify-content:center;padding:14px';
+  panel.style.cssText='background:var(--paper);color:var(--ink);border-radius:14px;padding:16px;width:100%;max-width:480px;max-height:85vh;overflow:auto';
+  panel.role='dialog';panel.setAttribute('aria-modal','true');panel.setAttribute('aria-label','食物封存');
+  panel.innerHTML='<h3 style="margin:0 0 6px">食物封存</h3><p style="font-size:13px;margin:0 0 10px">封存只會從新增飲食的選單隱藏品項，不會清掉紀錄或更改原有餵食計畫。</p><div id="activeFoodArchiveRows"></div><details><summary style="padding:10px 0;cursor:pointer">已封存</summary><div id="archivedFoodRows"></div></details><p role="status" id="foodArchiveStatus" style="font-size:13px"></p><button type="button" class="modal-close-btn">關閉</button>';
+  overlay.appendChild(panel);document.body.appendChild(overlay);
+  const active=panel.querySelector('#activeFoodArchiveRows'),archived=panel.querySelector('#archivedFoodRows'),status=panel.querySelector('#foodArchiveStatus');
+  const close=()=>overlay.remove();
+  panel.querySelector('.modal-close-btn').onclick=close;
+  overlay.onclick=e=>{if(e.target===overlay)close();};
+  function draw(){
+    active.replaceChildren();archived.replaceChildren();
+    for(const type of loadFoodTypes())for(const brand of loadFoodBrands(type)){
+      const isArchived=foodIsArchived(type,brand);
+      const row=document.createElement('div'),label=document.createElement('span'),button=document.createElement('button');
+      row.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px';
+      label.style.overflowWrap='anywhere';label.textContent=type+'｜'+brand;
+      button.type='button';button.className='tag-add-btn';button.style.cssText='min-height:44px;flex:none';
+      button.textContent=isArchived?'解除封存':'封存';button.setAttribute('aria-label',button.textContent+' '+brand);
+      button.onclick=()=>{
+        try{setFoodArchived(type,brand,!isArchived);draw();status.textContent=isArchived?'已解除封存：'+brand:'已封存：'+brand;}
+        catch(e){status.textContent='封存設定未儲存，請稍後再試。';}
+      };
+      row.append(label,button);(isArchived?archived:active).appendChild(row);
+    }
+    if(!active.childElementCount)active.textContent='沒有未封存的品項。';
+    if(!archived.childElementCount)archived.textContent='沒有已封存的品項。';
+  }
+  draw();
+}
 const FOOD_TYPE_UNITS_KEY = 'kleo-food-type-units-v1';
 function loadFoodTypeUnits(){
   const defaults = {'零食':'顆'}; // treats default to pieces — too light to weigh accurately
@@ -2307,7 +2375,7 @@ function showWetFoodWeighModal(){
   overlay.appendChild(panel);document.body.appendChild(overlay);
   const close=()=>overlay.remove();overlay.addEventListener('click',e=>{if(e.target===overlay)close();});
   function draw(){
-    const brands=loadFoodBrands('罐頭');
+    const brands=activeFoodBrands('罐頭');
     const preferredBrand=preferredWetFoodBrand(brands);
     panel.innerHTML=`<div style="position:sticky;top:-18px;z-index:6;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--paper);padding:12px 0;margin:-12px 0 12px">
         <h3 style="margin:0;min-width:0">🥣 罐頭秤重計算</h3>
@@ -2623,8 +2691,7 @@ function openPlannedMealDialog(dateStr,key){
   const typeSelect=overlay.querySelector('.planned-type');
   const brandSelect=overlay.querySelector('.planned-brand');
   function updatePlannedBrands(selected){
-    const brands=loadFoodBrands(typeSelect.value);
-    if(selected && !brands.includes(selected)) brands.unshift(selected);
+    const brands=activeFoodBrands(typeSelect.value,selected);
     brandSelect.innerHTML=brands.map(b=>`<option value="${escapeHtml(b)}"${b===selected?' selected':''}>${escapeHtml(b)}</option>`).join('');
     overlay.querySelector('.planned-unit').textContent=`（${foodTypeUnit(typeSelect.value)}）`;
   }
@@ -3740,7 +3807,7 @@ function saveTagsGeneric(key, tags){
 // types, food brands per type — an open-ended, dynamically-named set of
 // localStorage keys). Matched by prefix so any NEW tag group added later is
 // automatically covered without needing individual sync wiring each time.
-const SYNCED_TAG_KEY_PREFIXES = ['kleo-insulin-dose-tags', 'kleo-insulin-site-tags', 'kleo-insulin-needle-tags', 'kleo-food-types', 'kleo-food-brands-', 'kleo-med-tags', 'kleo-food-type-units', 'kleo-glucose-meter-tags', 'kleo-tag-edit-times-v1'];
+const SYNCED_TAG_KEY_PREFIXES = ['kleo-insulin-dose-tags', 'kleo-insulin-site-tags', 'kleo-insulin-needle-tags', 'kleo-food-types', 'kleo-food-brands-', 'kleo-med-tags', 'kleo-food-type-units', 'kleo-glucose-meter-tags', 'kleo-tag-edit-times-v1', FOOD_ARCHIVE_KEY];
 function collectSyncableTagStorage(){
   const bucket = {};
   for(let i=0;i<localStorage.length;i++){
@@ -3754,7 +3821,7 @@ function collectSyncableTagStorage(){
 function restoreSyncableTagStorage(bucket){
   if(!bucket) return;
   Object.keys(bucket).forEach(k=>{
-    try{ localStorage.setItem(k, bucket[k]); }catch(e){}
+    try{ if(k===FOOD_ARCHIVE_KEY)mergeFoodArchiveStorage(bucket[k]);else localStorage.setItem(k, bucket[k]); }catch(e){}
   });
 }
 function mergeSyncableTagStorage(remoteBucket){
@@ -3775,6 +3842,7 @@ function mergeSyncableTagStorage(remoteBucket){
       return;
     }
     const lRaw = localBucket[k], rRaw = remoteBucket[k];
+    if(k===FOOD_ARCHIVE_KEY){ if(rRaw!=null)mergeFoodArchiveStorage(rRaw);return; }
     if(lRaw==null){ if(rRaw!=null) localStorage.setItem(k, rRaw); return; }
     if(rRaw==null) return; // local already has it, remote doesn't — keep local
     if(lRaw===rRaw) return; // identical, nothing to do
@@ -4748,7 +4816,7 @@ function setCategory(cat){
       }
     }
     function renderBrandSection(type){
-      const brands = loadFoodBrands(type);
+      const brands = activeFoodBrands(type);
       const section = document.createElement('div');
       section.className = 'food-brand-section';
       section.dataset.type = type;
@@ -4781,6 +4849,7 @@ function setCategory(cat){
         const input = section.querySelector('.new-food-brand-input');
         const name = input.value.trim();
         if(!name) return;
+        if(foodIsArchived(type,name)){alert('這個品項已封存，請到「工具 → 食物封存」解除封存。');return;}
         const current = loadFoodBrands(type);
         if(!current.includes(name)){ current.push(name); saveFoodBrands(type, current); }
         input.value = '';
@@ -9006,7 +9075,7 @@ function showFeedingPlanModal(){
     }
     renderPetbankPanel();
     plan.forEach((ev, i)=>{
-      const brands = ev.type ? loadFoodBrands(ev.type) : [];
+      const brands = ev.type ? activeFoodBrands(ev.type,ev.brand) : [];
       const unit = ev.type ? foodTypeUnit(ev.type) : 'g';
       const row = document.createElement('div');
       row.className='feeding-plan-row';
@@ -9435,6 +9504,7 @@ document.getElementById('sopSaveBtn').addEventListener('click',()=>{
 });
 document.getElementById('sopMenuItem').addEventListener('click',showCareSop);
 document.getElementById('feedingPlanMenuItem').addEventListener('click', showFeedingPlanModal);
+document.getElementById('foodArchiveMenuItem').addEventListener('click', showFoodArchiveModal);
 document.getElementById('wetFoodWeighMenuItem').addEventListener('click', showWetFoodWeighModal);
 document.getElementById('injectScreenMenuItem').addEventListener('click', openInjectScreen);
 document.getElementById('clearPhotosMenuItem').addEventListener('click', showClearPhotosModal);
