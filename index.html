@@ -9666,8 +9666,8 @@ async function driveApiFetch(url, options={}, timeoutMs=20000){
 
 async function searchDriveFiles(){
   const searchUrl = 'https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=' +
-    encodeURIComponent(`name='${DRIVE_FILE_NAME}'`) + '&fields=files(id,modifiedTime,size)';
-  const res = await driveApiFetch(searchUrl);
+    encodeURIComponent(`name='${DRIVE_FILE_NAME}'`) + '&fields=files(id,modifiedTime,size,version,sha256Checksum,md5Checksum)';
+  const res = await driveApiFetch(searchUrl, {cache:'no-store'});
   if(!res.ok) throw new Error(`找不到同步檔案清單（HTTP ${res.status}）`);
   const json = await res.json();
   if(!Array.isArray(json?.files)) throw new Error('無法讀取同步檔案清單');
@@ -9694,11 +9694,12 @@ async function findOrCreateDriveFile(){
       // and leave the smaller duplicate(s) alone for manual review later.
       const sorted = [...files].sort((a,b)=> parseInt(b.size||0) - parseInt(a.size||0));
       driveFileId = sorted[0].id;
+      return { file: sorted[0], justCreated: false };
       console.warn('發現多個同名Drive備份檔案，本次選用檔案大小最大的一份，其餘保留未刪除：', files);
     } else {
       driveFileId = files[0].id;
+      return { file: files[0], justCreated: false };
     }
-    return false; // existing file found, nothing created
   }
   const metadata = { name: DRIVE_FILE_NAME, parents: ['appDataFolder'] };
   const boundary = 'kleoboundary';
@@ -9706,7 +9707,7 @@ async function findOrCreateDriveFile(){
   const body =
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
     `--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(initialEnvelope)}\r\n--${boundary}--`;
-  const createRes = await driveApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+  const createRes = await driveApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=' + DRIVE_VERSION_FIELDS, {
     method: 'POST',
     headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
     body
@@ -9715,10 +9716,59 @@ async function findOrCreateDriveFile(){
   const createJson = await createRes.json();
   if(!createJson?.id) throw new Error('無法確認同步檔案已建立');
   driveFileId = createJson.id;
-  return true; // brand new file created just now
+  return { file: createJson, justCreated: true };
 }
 
 const LAST_SYNCED_KEY = 'kleo-last-synced-modified';
+const DRIVE_CONFIRMED_KEY = 'kleo-drive-confirmed-v1';
+const DRIVE_VERSION_FIELDS = 'id,version,modifiedTime,size,sha256Checksum,md5Checksum';
+function readConfirmedDriveState(){
+  try{ return JSON.parse(localStorage.getItem(DRIVE_CONFIRMED_KEY) || 'null'); }
+  catch(e){ return null; }
+}
+async function readDriveFileVersion(id){
+  const res = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${id}?fields=${DRIVE_VERSION_FIELDS}`, {cache:'no-store'});
+  if(!res.ok) throw new Error(`無法確認雲端版本（HTTP ${res.status}）`);
+  const file = await res.json();
+  if(file?.id !== id || !file.version) throw new Error('無法辨識雲端版本');
+  return file;
+}
+async function fingerprintSyncSnapshot(envelope){
+  // Use local photo references (immutable IDs) rather than rebuilding the
+  // base64 payload to check for changes. Nothing from the diary is stored here.
+  try{
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(envelope)));
+    return Array.from(new Uint8Array(digest), v=>v.toString(16).padStart(2,'0')).join('');
+  }catch(e){ return null; }
+}
+function confirmDriveSnapshot(file, lastModified, fingerprint){
+  try{
+    if(file?.id && file.version && fingerprint && lastModified > 0){
+      localStorage.setItem(DRIVE_CONFIRMED_KEY, JSON.stringify({id:file.id, version:file.version, lastModified, fingerprint}));
+    }else{
+      localStorage.removeItem(DRIVE_CONFIRMED_KEY);
+    }
+  }catch(e){ /* optional acceleration only */ }
+}
+async function mirrorContentMatches(primary){
+  const fileId = publicMirrorFileId || localStorage.getItem('kleo-public-mirror-file-id');
+  if(!fileId || fileId === primary.id) return false;
+  if(!primary.sha256Checksum && !primary.md5Checksum) return false;
+  try{
+    const mirror = await readDriveFileVersion(fileId);
+    if(!primary.size || primary.size !== mirror.size) return false;
+    if(primary.sha256Checksum && mirror.sha256Checksum) return primary.sha256Checksum === mirror.sha256Checksum;
+    return Boolean(primary.md5Checksum && primary.md5Checksum === mirror.md5Checksum);
+  }catch(e){
+    if(e.requiresDriveAuth) throw e;
+    return false;
+  }
+}
+async function assertDriveVersionUnchanged(file){
+  if(!file?.version) return;
+  const current = await readDriveFileVersion(file.id);
+  if(current.version !== file.version) throw new Error('另一裝置剛更新了雲端；本次未覆蓋，請再同步一次');
+}
 
 const ALL_DIARY_CATS = ['glucose','insulin','vomit','stool','urine','water','med','food','weight','respRate','bloodKetone','urinalysis','mood','appetite','noteEntries'];
 function entryIdentityKey(e){
@@ -9952,19 +10002,59 @@ function showDedupeModal(){
 async function syncFromDriveOnLogin(){
   if(isSyncing) return; // prevent overlapping sync calls from racing each other
   isSyncing = true;
+  clearTimeout(drivePushTimer);
   let syncPhase = '初始化';
   try{
     syncPhase = '載入本機資料';
     if(loadPromise) await loadPromise; // make sure local data + photo cache finished initializing first
     syncPhase = '尋找 Google Drive 同步檔案';
-    const justCreated = await findOrCreateDriveFile();
+    const {file, justCreated} = await findOrCreateDriveFile();
+    const confirmed = readConfirmedDriveState();
+    const localStamp = Number(localStorage.getItem('kleo-last-modified') || 0);
+    const baseStamp = Number(localStorage.getItem(LAST_SYNCED_KEY) || 0);
+    let onlyRetryMirror = false;
+    if(!justCreated && file.version && confirmed?.id === file.id &&
+        confirmed.version === file.version && confirmed.lastModified === baseStamp && baseStamp > 0 && localStamp >= baseStamp){
+      const snapshot = buildSyncEnvelope(false);
+      const fingerprint = await fingerprintSyncSnapshot(snapshot);
+      if(localStamp === baseStamp && fingerprint && fingerprint === confirmed.fingerprint &&
+          Number(localStorage.getItem('kleo-last-modified') || 0) === localStamp){
+        syncPhase = '確認填表副本';
+        if(await mirrorContentMatches(file)){
+          await assertDriveVersionUnchanged(file);
+          if(Number(localStorage.getItem('kleo-last-modified') || 0) !== localStamp){
+            updateAuthUI(true, '正在上傳本機紀錄…');
+            await pushToDrive(true, {file});
+            return;
+          }
+          logSaveActivity(true, undefined, 'sync unchanged; cloud and mirror verified');
+          updateAuthUI(true, '已同步（雲端已確認） · 填表副本已是最新');
+          return;
+        }
+        onlyRetryMirror = true;
+      }else{
+        // This exact Drive version is the one written by this installation.
+        // The local copy already contains it, even if newer edits exist.
+        updateAuthUI(true, '正在上傳本機紀錄…');
+        await pushToDrive(true, {file});
+        return;
+      }
+    }
     syncPhase = '讀取 Google Drive 雲端資料';
-    const res = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {}, DRIVE_MEDIA_TIMEOUT_MS);
+    const res = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {cache:'no-store'}, DRIVE_MEDIA_TIMEOUT_MS);
     const fetchOk = res.ok;
     let remoteEnvelope = null;
+    let mirrorRetryBody;
     if(fetchOk){
       syncPhase = '解析 Google Drive 雲端資料';
-      try{ remoteEnvelope = await res.json(); }
+      try{
+        if(onlyRetryMirror){
+          mirrorRetryBody = await res.text();
+          remoteEnvelope = JSON.parse(mirrorRetryBody);
+        }else{
+          remoteEnvelope = await res.json();
+        }
+      }
       catch(parseErr){
         logSaveActivity(false, `sync parse failed: ${parseErr && parseErr.message}`, 'pull-parse');
         throw new Error(`雲端資料解析失敗：${parseErr && parseErr.message ? parseErr.message : 'unknown error'}`);
@@ -9976,6 +10066,14 @@ async function syncFromDriveOnLogin(){
     const lastSyncedModified = parseInt(localStorage.getItem(LAST_SYNCED_KEY) || '0');
 
     if(remoteEnvelope && remoteEnvelope._meta && remoteEnvelope.diary){
+      syncPhase = '確認雲端版本';
+      await assertDriveVersionUnchanged(file);
+      if(onlyRetryMirror){
+        // Copy the already-confirmed cloud payload, not local edits that
+        // might have arrived while the mirror was being checked.
+        await finishDriveSync('已同步（雲端已確認）', remoteEnvelope, mirrorRetryBody);
+        return;
+      }
       const remoteLastModified = remoteEnvelope._meta.lastModified || 0;
       const localChangedSinceSync = localLastModified > lastSyncedModified;
       const remoteChangedSinceSync = remoteLastModified > lastSyncedModified;
@@ -10064,8 +10162,7 @@ async function syncFromDriveOnLogin(){
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
         render();
         updateAuthUI(true, '已合併多裝置的異動，正在上傳…');
-        await pushToDrive(true);
-        isSyncing = false;
+        await pushToDrive(true, {file, remoteEnvelope});
         return;
       } else if(remoteLastModified > localLastModified){
         // Cloud version is newer than this device's copy: replace local with cloud version.
@@ -10133,16 +10230,14 @@ async function syncFromDriveOnLogin(){
       } else {
         // This device's copy is newer or equal: push it up so the cloud catches up
         updateAuthUI(true, '正在上傳本機紀錄…');
-        await pushToDrive(true);
-        isSyncing = false;
+        await pushToDrive(true, {file, remoteEnvelope});
         return;
       }
     } else if(justCreated){
       // Genuinely a brand-new file we just created ourselves in this same call —
       // safe to treat local data as the source of truth.
       updateAuthUI(true, '正在上傳本機紀錄…');
-      await pushToDrive(true);
-      isSyncing = false;
+      await pushToDrive(true, {file, remoteEnvelope});
       return;
     } else {
       // An existing cloud file was found, but we couldn't fetch/parse it just now.
@@ -10162,8 +10257,9 @@ async function syncFromDriveOnLogin(){
       logSaveActivity(false, `${syncPhase}: ${msg}`.slice(0,200), 'pull-exception');
       updateAuthUI(true, `⚠️ 同步失敗｜${syncPhase}：${msg}`);
     }
+  }finally{
+    isSyncing = false;
   }
-  isSyncing = false;
 }
 
 let publicMirrorFileId = null;
@@ -10270,18 +10366,26 @@ function applyRemoteLockStates(remoteStates){
     }
   });
 }
-function buildSyncEnvelope(){
-  const lastModified = parseInt(localStorage.getItem('kleo-last-modified') || String(Date.now()));
-  const hydratedDiary = JSON.parse(JSON.stringify(data));
+function hydrateSyncDiary(hydratedDiary, requireAll=false){
   Object.values(hydratedDiary).forEach(day=>{
     PHOTO_CATS.forEach(cat=>{
       (day[cat]||[]).forEach(e=>{
         if(Array.isArray(e.photos)){
-          e.photos = e.photos.map(p => isPhotoRef(p) ? (photoCache.get(p) || null) : p).filter(Boolean);
+          e.photos = e.photos.map(p=>{
+            if(!isPhotoRef(p)) return p;
+            const photo = photoCache.get(p);
+            if(!photo && requireAll) throw new Error('部分本機照片尚未讀取，未覆蓋雲端備份');
+            return photo || null;
+          }).filter(Boolean);
         }
       });
     });
   });
+}
+function buildSyncEnvelope(includePhotos=true){
+  const lastModified = parseInt(localStorage.getItem('kleo-last-modified') || String(Date.now()));
+  const hydratedDiary = JSON.parse(JSON.stringify(data));
+  if(includePhotos) hydrateSyncDiary(hydratedDiary);
   // CHECKLIST for adding any new syncable local setting (do all 3, every time):
   //   1. Its save*() function must end by calling markLocalChangeAndSync()
   //   2. Add it to this envelope
@@ -10292,7 +10396,7 @@ function buildSyncEnvelope(){
   //   collectSyncableTagStorage, no per-tag-group wiring needed)
   return { _meta: { lastModified }, diary: hydratedDiary, supplies, calEvents, dailyKcalTarget: loadDailyKcalTarget(), dailyTreatsCount: loadDailyTreatsCount(), foodBrandKcal: loadFoodBrandKcal(), feedingPlan: loadFeedingPlan(), petbankState: loadPetbankState(), wetBowl: loadWetBowl(), feedingPlanUpdatedAt: parseInt(localStorage.getItem(FEEDING_PLAN_UPDATED_KEY)||'0'), hydrationSettings: loadHydrationSettings(), careRoutine: loadCareRoutine(), careSop: loadSopItems(), careSopUpdatedAt: Number(localStorage.getItem(SOP_UPDATED_KEY)||0), lockStates: collectDayLockStates(hydratedDiary), todos, tagStorage: collectSyncableTagStorage(), foodAliases: loadFoodAliases() };
 }
-function pushToDrive(immediate){
+function pushToDrive(immediate, known){
   if(!gAccessToken || !driveFileId){
     // This used to fail completely silently — no error, no log, nothing —
     // which is exactly the kind of gap that could make a sync look like it
@@ -10303,24 +10407,27 @@ function pushToDrive(immediate){
   if(isSyncing && !immediate) return;
   clearTimeout(drivePushTimer);
   const doPush = async ()=>{
-    let pushPhase = '讀取主備份';
+    let pushPhase = '確認主備份版本';
     try{
-      // A reminder change can trigger a full sync from a device with stale stock.
-      // Reconcile inventory against Drive's current copy before sending the envelope.
-      const current = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`, {}, DRIVE_MEDIA_TIMEOUT_MS);
-      if(!current.ok) throw new Error(`讀取雲端庫存失敗（HTTP ${current.status}）`);
-      const currentEnvelope = await current.json();
-      if(!currentEnvelope?._meta || !currentEnvelope.diary) throw new Error('雲端同步檔內容無法辨識');
-      if(currentEnvelope.supplies && JSON.stringify(currentEnvelope.supplies)!==JSON.stringify(supplies)){
+      if(!known?.file?.id || known.file.id !== driveFileId) throw new Error('無法確認上傳的 Google Drive 檔案');
+      const currentEnvelope = known.remoteEnvelope;
+      // Reuse the copy already fetched by sync instead of downloading it twice.
+      if(currentEnvelope?.supplies && JSON.stringify(currentEnvelope.supplies)!==JSON.stringify(supplies)){
         supplies=mergeSupplyStates(supplies,currentEnvelope.supplies);
         localStorage.setItem(SUPPLIES_KEY,JSON.stringify(supplies));
         if(document.querySelector('.supply-remind-toggle'))renderSupplies();
       }
-      const envelope = buildSyncEnvelope();
-      const lastModified = envelope._meta.lastModified;
-      const serializedEnvelope = JSON.stringify(envelope);
+      const snapshot = buildSyncEnvelope(false);
+      const lastModified = snapshot._meta.lastModified;
+      // Detach setting objects before the async fingerprint/metadata checks.
+      const fingerprint = fingerprintSyncSnapshot(snapshot);
+      hydrateSyncDiary(snapshot.diary, true);
+      const serializedEnvelope = JSON.stringify(snapshot);
+      // Reject a version change detected before the write; do not upload
+      // an earlier download over another device's new backup.
+      await assertDriveVersionUnchanged(known.file);
       pushPhase = '上傳主備份';
-      const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=media&fields=modifiedTime,size`, {
+      const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${known.file.id}?uploadType=media&fields=${DRIVE_VERSION_FIELDS}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: serializedEnvelope
@@ -10340,15 +10447,20 @@ function pushToDrive(immediate){
       // Confirm the write actually landed by reading back what Drive itself
       // reports — the request returning 200 only means Google accepted the
       // bytes, not necessarily that this exact write is what's now live.
-      let confirmedTime = null;
-      try{
-        const resultJson = await res.json();
-        confirmedTime = resultJson && resultJson.modifiedTime;
-      }catch(e){ /* response body parsing failed — still treat the 2xx as success below, just without a confirmed timestamp to show */ }
+      let resultJson = null;
+      try{ resultJson = await res.json(); }
+      catch(e){ /* 2xx without metadata cannot enable the fast path */ }
+      const confirmedTime = resultJson?.modifiedTime;
       localStorage.setItem(LAST_SYNCED_KEY, String(lastModified));
+      confirmDriveSnapshot(resultJson?.id === known.file.id ? resultJson : null, lastModified, await fingerprint);
       logSaveActivity(true, undefined, `push confirmed, remote modifiedTime=${confirmedTime||'unknown'}`);
       const timeLabel = confirmedTime ? new Date(confirmedTime).toLocaleTimeString('zh-TW') : new Date().toLocaleTimeString('zh-TW');
-      await finishDriveSync('已同步 ' + timeLabel + (confirmedTime ? '（雲端已確認）' : ''), envelope, serializedEnvelope);
+      const mainStatus = '已同步 ' + timeLabel + (confirmedTime ? '（雲端已確認）' : '');
+      if(resultJson?.id === known.file.id && resultJson.version){
+        pushPhase = '確認填表副本來源';
+        await assertDriveVersionUnchanged(resultJson);
+      }
+      await finishDriveSync(mainStatus, snapshot, serializedEnvelope);
     }catch(e){
       console.error('push to drive failed', e);
       if(e.requiresDriveAuth) showDriveAuthFailure(e.message);
@@ -10359,7 +10471,7 @@ function pushToDrive(immediate){
     }
   };
   if(immediate){ return doPush(); }
-  else { drivePushTimer = setTimeout(doPush, 800); }
+  else { drivePushTimer = setTimeout(syncFromDriveOnLogin, 800); }
 }
 
 initGoogleAuth();
