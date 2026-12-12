@@ -10270,8 +10270,25 @@ function buildPrivateFillEnvelope(envelope){
 }
 function assertPrivateFillFile(f){
   if(!f || !/^[A-Za-z0-9_-]+$/.test(f.id||'') || f.name!==PRIVATE_FILL_NAME ||
-      f.shared!==false || f.ownedByMe!==true || f.appProperties?.purpose!==PRIVATE_FILL_SCHEMA){
+      f.ownedByMe!==true || f.appProperties?.purpose!==PRIVATE_FILL_SCHEMA){
     throw new Error('無法確認填表檔為本人所有的私人檔案，未寫入');
+  }
+}
+// Drive's shared flag is also true for a private file granted to a named account.
+async function assertPrivateFillAccess(file){
+  assertPrivateFillFile(file);
+  const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(file.id)+'/permissions?includePermissionsForView=published&pageSize=100&fields='+encodeURIComponent('nextPageToken,permissions(type,role,view,pendingOwner,deleted)');
+  const res=await driveApiFetch(url,{cache:'no-store'});
+  if(!res.ok)throw new Error('Google Drive 無法核對填表檔的共用權限（HTTP '+res.status+'），未更新');
+  const acl=await res.json();
+  if(acl.nextPageToken || !Array.isArray(acl.permissions) || !acl.permissions.length){
+    throw new Error('Google Drive 傳回的共用權限不完整，未更新填表檔');
+  }
+  const active=acl.permissions.filter(p=>p?.deleted!==true);
+  if(active.filter(p=>p?.type==='user' && p.role==='owner').length!==1 ||
+     active.some(p=>p?.type!=='user' || p.view || p.pendingOwner===true || !['owner','reader','commenter','writer'].includes(p.role)) ||
+     (file.shared===true && active.length<2)){
+    throw new Error('填表檔必須限指定 Google 帳號存取；公開連結、群組或網域共用均不會上傳');
   }
 }
 async function refreshPrivateFill(sourceFile, payload){
@@ -10293,6 +10310,7 @@ async function refreshPrivateFill(sourceFile, payload){
     throw new Error('另一裝置已同步較新的紀錄，未覆蓋私人填表檔');
   }
   if(existing?.sha256Checksum===digest && previousVersion===uploadVersion){
+    await assertPrivateFillAccess(existing);
     try{localStorage.setItem(PRIVATE_FILL_KEY,existing.id);}catch(e){}
     return;
   }
@@ -10304,10 +10322,12 @@ async function refreshPrivateFill(sourceFile, payload){
   if(!existing)metadata.parents=['root'];
   const wire='--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify(metadata)+'\r\n--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+body+'\r\n--'+boundary+'--\r\n';
   const endpoint='https://www.googleapis.com/upload/drive/v3/files'+(existing?'/'+existing.id:'')+'?uploadType=multipart&fields='+encodeURIComponent(PRIVATE_FILL_FIELDS);
+  if(existing)await assertPrivateFillAccess(existing);
   const upload=await driveApiFetch(endpoint,{method:existing?'PATCH':'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body:wire},DRIVE_MEDIA_TIMEOUT_MS);
   if(!upload.ok)throw new Error('私人填表檔上傳失敗（HTTP '+upload.status+'）');
   const confirmed=await upload.json();
-  assertPrivateFillFile(confirmed);
+  if(confirmed.id!==existing?.id && existing)throw new Error('填表檔 ID 不符，未確認更新');
+  await assertPrivateFillAccess(confirmed);
   if(confirmed.sha256Checksum!==digest || confirmed.appProperties?.sourceVersion!==uploadVersion)throw new Error('無法驗證私人填表檔是否更新');
   try{localStorage.setItem(PRIVATE_FILL_KEY,confirmed.id);}catch(e){}
 }
