@@ -891,7 +891,6 @@ textarea{resize:vertical; min-height:64px;}
           <button type="button" class="more-menu-item" id="localHistoryMenuItem">還原</button>
           <button type="button" class="more-menu-item" id="dedupeMenuItem">清除重複記錄</button>
           <button type="button" class="more-menu-item" id="clearPhotosMenuItem">清除舊照片</button>
-          <button type="button" class="more-menu-item" id="gptLinkMenuItem">取得GPT讀取連結</button>
         </div>
       </div>
 
@@ -9508,25 +9507,6 @@ document.getElementById('foodArchiveMenuItem').addEventListener('click', showFoo
 document.getElementById('wetFoodWeighMenuItem').addEventListener('click', showWetFoodWeighModal);
 document.getElementById('injectScreenMenuItem').addEventListener('click', openInjectScreen);
 document.getElementById('clearPhotosMenuItem').addEventListener('click', showClearPhotosModal);
-document.getElementById('gptLinkMenuItem').addEventListener('click', async ()=>{
-  if(!gAccessToken){
-    alert('請先按「同步」登入Google帳號，才能建立這個連結。');
-    return;
-  }
-  if(!confirm('這會建立一份「一般人只要有連結就能查看」的Kleo資料副本，用來讓GPT之類的外部工具讀取最新資料。\n\n這份副本會跟著每次同步自動更新，且任何拿到連結的人都能看到裡面的健康記錄內容（不只GPT）。\n\n確定要繼續嗎？')) return;
-  try{
-    const fileId = await ensurePublicMirrorIsShared();
-    const result = await pushToPublicMirror(buildSyncEnvelope());
-    if(!result.ok) throw new Error('填表副本未更新');
-    const link = `https://drive.google.com/uc?export=download&id=${fileId}`;
-    prompt('已建立/確認公開連結，複製這個網址給GPT：', link);
-  }catch(e){
-    console.error(e);
-    alert('建立連結失敗，請確認已登入並重試一次。');
-  }
-});
-
-
 // ---- Google Sign-In + Drive auto-sync ----
 const GOOGLE_CLIENT_ID = '203009591227-t04ag82ei8s1t4m8nkctjt26jglrc7io.apps.googleusercontent.com';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
@@ -9749,20 +9729,6 @@ function confirmDriveSnapshot(file, lastModified, fingerprint){
       localStorage.removeItem(DRIVE_CONFIRMED_KEY);
     }
   }catch(e){ /* optional acceleration only */ }
-}
-async function mirrorContentMatches(primary){
-  const fileId = publicMirrorFileId || localStorage.getItem('kleo-public-mirror-file-id');
-  if(!fileId || fileId === primary.id) return false;
-  if(!primary.sha256Checksum && !primary.md5Checksum) return false;
-  try{
-    const mirror = await readDriveFileVersion(fileId);
-    if(!primary.size || primary.size !== mirror.size) return false;
-    if(primary.sha256Checksum && mirror.sha256Checksum) return primary.sha256Checksum === mirror.sha256Checksum;
-    return Boolean(primary.md5Checksum && primary.md5Checksum === mirror.md5Checksum);
-  }catch(e){
-    if(e.requiresDriveAuth) throw e;
-    return false;
-  }
 }
 async function assertDriveVersionUnchanged(file){
   if(!file?.version) return;
@@ -10012,26 +9978,22 @@ async function syncFromDriveOnLogin(){
     const confirmed = readConfirmedDriveState();
     const localStamp = Number(localStorage.getItem('kleo-last-modified') || 0);
     const baseStamp = Number(localStorage.getItem(LAST_SYNCED_KEY) || 0);
-    let onlyRetryMirror = false;
     if(!justCreated && file.version && confirmed?.id === file.id &&
         confirmed.version === file.version && confirmed.lastModified === baseStamp && baseStamp > 0 && localStamp >= baseStamp){
       const snapshot = buildSyncEnvelope(false);
       const fingerprint = await fingerprintSyncSnapshot(snapshot);
       if(localStamp === baseStamp && fingerprint && fingerprint === confirmed.fingerprint &&
           Number(localStorage.getItem('kleo-last-modified') || 0) === localStamp){
-        syncPhase = '確認填表副本';
-        if(await mirrorContentMatches(file)){
-          await assertDriveVersionUnchanged(file);
-          if(Number(localStorage.getItem('kleo-last-modified') || 0) !== localStamp){
-            updateAuthUI(true, '正在上傳本機紀錄…');
-            await pushToDrive(true, {file});
-            return;
-          }
-          logSaveActivity(true, undefined, 'sync unchanged; cloud and mirror verified');
-          updateAuthUI(true, '已同步（雲端已確認） · 填表副本已是最新');
+        syncPhase = '確認雲端版本';
+        await assertDriveVersionUnchanged(file);
+        if(Number(localStorage.getItem('kleo-last-modified') || 0) !== localStamp){
+          updateAuthUI(true, '正在上傳本機紀錄…');
+          await pushToDrive(true, {file});
           return;
         }
-        onlyRetryMirror = true;
+        logSaveActivity(true, undefined, 'sync unchanged; cloud verified');
+        updateAuthUI(true, '已同步（雲端已確認）');
+        return;
       }else{
         // This exact Drive version is the one written by this installation.
         // The local copy already contains it, even if newer edits exist.
@@ -10044,17 +10006,9 @@ async function syncFromDriveOnLogin(){
     const res = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {cache:'no-store'}, DRIVE_MEDIA_TIMEOUT_MS);
     const fetchOk = res.ok;
     let remoteEnvelope = null;
-    let mirrorRetryBody;
     if(fetchOk){
       syncPhase = '解析 Google Drive 雲端資料';
-      try{
-        if(onlyRetryMirror){
-          mirrorRetryBody = await res.text();
-          remoteEnvelope = JSON.parse(mirrorRetryBody);
-        }else{
-          remoteEnvelope = await res.json();
-        }
-      }
+      try{ remoteEnvelope = await res.json(); }
       catch(parseErr){
         logSaveActivity(false, `sync parse failed: ${parseErr && parseErr.message}`, 'pull-parse');
         throw new Error(`雲端資料解析失敗：${parseErr && parseErr.message ? parseErr.message : 'unknown error'}`);
@@ -10068,12 +10022,6 @@ async function syncFromDriveOnLogin(){
     if(remoteEnvelope && remoteEnvelope._meta && remoteEnvelope.diary){
       syncPhase = '確認雲端版本';
       await assertDriveVersionUnchanged(file);
-      if(onlyRetryMirror){
-        // Copy the already-confirmed cloud payload, not local edits that
-        // might have arrived while the mirror was being checked.
-        await finishDriveSync('已同步（雲端已確認）', remoteEnvelope, mirrorRetryBody);
-        return;
-      }
       const remoteLastModified = remoteEnvelope._meta.lastModified || 0;
       const localChangedSinceSync = localLastModified > lastSyncedModified;
       const remoteChangedSinceSync = remoteLastModified > lastSyncedModified;
@@ -10226,7 +10174,7 @@ async function syncFromDriveOnLogin(){
         localStorage.setItem('kleo-last-modified', String(remoteLastModified));
         localStorage.setItem(LAST_SYNCED_KEY, String(remoteLastModified));
         render();
-        await finishDriveSync('已從雲端更新', remoteEnvelope);
+        updateAuthUI(true, '已從雲端更新');
       } else {
         // This device's copy is newer or equal: push it up so the cloud catches up
         updateAuthUI(true, '正在上傳本機紀錄…');
@@ -10262,82 +10210,6 @@ async function syncFromDriveOnLogin(){
   }
 }
 
-let publicMirrorFileId = null;
-async function findOrCreatePublicMirrorFile(){
-  if(publicMirrorFileId) return publicMirrorFileId;
-  const cached = localStorage.getItem('kleo-public-mirror-file-id');
-  if(cached){ publicMirrorFileId = cached; return publicMirrorFileId; }
-  const PUBLIC_MIRROR_NAME = 'kleo-diary-data-public.json';
-  const q = 'https://www.googleapis.com/drive/v3/files?q=' +
-    encodeURIComponent(`name='${PUBLIC_MIRROR_NAME}' and trashed=false`) + '&fields=files(id)';
-  const res = await driveApiFetch(q);
-  if(!res.ok) throw new Error(`無法讀取填表副本清單（HTTP ${res.status}）`);
-  const json = await res.json();
-  if(!Array.isArray(json?.files)) throw new Error('無法辨識填表副本清單');
-  const files = json.files;
-  if(files.length > 0){
-    publicMirrorFileId = files[0].id;
-  } else {
-    // Create in normal Drive space (no appDataFolder) so it's a regular,
-    // ownerAccessible, shareable file — this is deliberately separate from
-    // the hidden appDataFolder sync file, which can never be link-shared.
-    const metadata = { name: PUBLIC_MIRROR_NAME };
-    const boundary = 'kleopublicboundary';
-    const body =
-      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
-      `--${boundary}\r\nContent-Type: application/json\r\n\r\n{}\r\n--${boundary}--`;
-    const createRes = await driveApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-      method: 'POST',
-      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-      body
-    });
-    if(!createRes.ok) throw new Error(`無法建立填表副本（HTTP ${createRes.status}）`);
-    const createJson = await createRes.json();
-    if(!createJson?.id) throw new Error('無法確認填表副本已建立');
-    publicMirrorFileId = createJson.id;
-  }
-  localStorage.setItem('kleo-public-mirror-file-id', publicMirrorFileId);
-  return publicMirrorFileId;
-}
-async function pushToPublicMirror(envelope, serializedEnvelope){
-  try{
-    const fileId = await findOrCreatePublicMirrorFile();
-    if(!fileId) throw new Error('無法確認填表副本檔案');
-    const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: serializedEnvelope ?? JSON.stringify(envelope)
-    }, DRIVE_MEDIA_TIMEOUT_MS);
-    if(!res.ok){
-      logSaveActivity(false, `public mirror push failed: HTTP ${res.status}`, 'gpt-link');
-      return {ok:false};
-    }
-    logSaveActivity(true, undefined, 'gpt-link mirror updated');
-    return {ok:true};
-  }catch(e){
-    console.error('push to public mirror failed (main sync still succeeded)', e);
-    logSaveActivity(false, `public mirror push threw: ${e && e.message}`, 'gpt-link');
-    return {ok:false, requiresDriveAuth:!!e.requiresDriveAuth};
-  }
-}
-async function finishDriveSync(mainStatus, envelope, serializedEnvelope){
-  updateAuthUI(true, mainStatus + ' · 正在更新填表副本…');
-  const mirror = await pushToPublicMirror(envelope, serializedEnvelope);
-  if(mirror.requiresDriveAuth){
-    showDriveAuthFailure('雲端已儲存，但填表副本未更新；請再點「同步」重新登入');
-  }else{
-    updateAuthUI(true, mainStatus + (mirror.ok ? ' · 填表副本已更新' : ' · 填表副本未更新'));
-  }
-}
-async function ensurePublicMirrorIsShared(){
-  const fileId = await findOrCreatePublicMirrorFile();
-  await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role: 'reader', type: 'anyone' })
-  });
-  return fileId;
-}
 function collectDayLockStates(sourceDiary){
   const out = {};
   Object.keys(sourceDiary || {}).forEach(dateStr=>{
@@ -10456,11 +10328,7 @@ function pushToDrive(immediate, known){
       logSaveActivity(true, undefined, `push confirmed, remote modifiedTime=${confirmedTime||'unknown'}`);
       const timeLabel = confirmedTime ? new Date(confirmedTime).toLocaleTimeString('zh-TW') : new Date().toLocaleTimeString('zh-TW');
       const mainStatus = '已同步 ' + timeLabel + (confirmedTime ? '（雲端已確認）' : '');
-      if(resultJson?.id === known.file.id && resultJson.version){
-        pushPhase = '確認填表副本來源';
-        await assertDriveVersionUnchanged(resultJson);
-      }
-      await finishDriveSync(mainStatus, snapshot, serializedEnvelope);
+      updateAuthUI(true, mainStatus);
     }catch(e){
       console.error('push to drive failed', e);
       if(e.requiresDriveAuth) showDriveAuthFailure(e.message);
