@@ -229,7 +229,8 @@ main{max-width:640px;margin:0 auto;padding:14px 16px 0;}
 }
 .reminder-line{font-size:12.5px;color:var(--ink);padding:3px 0;cursor:pointer;}
 .reminder-line.supply-prepare{background:#FFF0BD;color:#805600;border-radius:6px;padding:7px 9px;margin:3px 0;}
-.reminder-line.supply-urgent{background:#FCE4EC;color:#A62936;font-weight:600;border-radius:6px;padding:7px 9px;margin:3px 0;}
+.reminder-line.supply-urgent,.home-petbank-quick.petbank-low{background:#FCE4EC;color:#A62936;font-weight:600;border-radius:6px;}
+.reminder-line.supply-urgent{padding:7px 9px;margin:3px 0;}
 .reminder-line.overdue{color:#C0392B;}
 .reminder-line.missing-today{color:#B5457A;}
 .reminder-hint{font-size:11px;color:var(--ink-soft);}
@@ -348,6 +349,7 @@ main{max-width:640px;margin:0 auto;padding:14px 16px 0;}
 }
 .home-petbank-quick > *{white-space:nowrap;}
 .home-petbank-quick > [aria-hidden]{height:1em;border-left:1px solid var(--ink-soft);opacity:.6;}
+.home-petbank-quick.petbank-low > [aria-hidden]{border-color:currentColor;}
 .home-petbank-quick button{
   appearance:none;background:none;border:0;min-height:44px;padding:0 2px;
   color:inherit;font:inherit;font-weight:600;text-decoration:underline;cursor:pointer;
@@ -2306,7 +2308,8 @@ function homePetbankQuickHtml(plan){
   const current=petbankStatus(plan,new Date(),state);
   const next=current?.nextAt;
   const nextTime=next?`${String(next.getHours()).padStart(2,'0')}:${String(next.getMinutes()).padStart(2,'0')}`:'—';
-  return `<div class="home-petbank-quick" aria-label="小魚餵食器">
+  const low=current!==null && current.fullMeals<2;
+  return `<div class="home-petbank-quick${low?' petbank-low':''}" aria-label="小魚餵食器${low?'：不足接下來兩次自動餵食':''}">
     <span>🐟 現在第 ${current?.position??'—'} 格</span><span aria-hidden="true"></span>
     <span>剩 ${current?.remaining??'—'} 格</span><span aria-hidden="true"></span>
     <span${next?` title="${escapeHtml(next.toLocaleString('zh-TW'))}"`:''}>下次 ${nextTime}</span><span aria-hidden="true"></span>
