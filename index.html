@@ -1381,18 +1381,28 @@ function save(extraContext){
   }
 }
 let savedToastTimer = null;
-function showSavedToast(message){
+function showSavedToast(message, tone, duration=1400){
   let toast = document.getElementById('savedToast');
   if(!toast){
     toast = document.createElement('div');
     toast.id = 'savedToast';
+    toast.setAttribute('role','status');
     toast.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper-raised);padding:8px 18px;border-radius:20px;font-size:12.5px;font-family:\'IBM Plex Mono\',monospace;z-index:300;opacity:0;transition:opacity .2s;pointer-events:none;';
     document.body.appendChild(toast);
   }
   toast.textContent = typeof message==='string'?message:'✓ 已儲存到本機';
   toast.style.opacity = '1';
+  toast.style.bottom = tone ? 'max(24px, calc(env(safe-area-inset-bottom) + 12px))' : '24px';
+  toast.style.width = tone ? 'max-content' : '';
+  toast.style.maxWidth = tone ? 'min(440px, calc(100vw - 32px))' : '';
+  toast.style.boxSizing = 'border-box';
+  toast.style.whiteSpace = tone ? 'pre-line' : '';
+  toast.style.zIndex = tone ? '360' : '300';
+  toast.style.textAlign = tone ? 'center' : '';
+  toast.style.background = tone==='over' ? '#FCE4EC' : tone==='behind' || tone==='estimated' ? '#FFF3D6' : 'var(--ink)';
+  toast.style.color = tone==='over' ? '#A62936' : tone==='behind' || tone==='estimated' ? '#694600' : 'var(--paper-raised)';
   clearTimeout(savedToastTimer);
-  savedToastTimer = setTimeout(()=>{ toast.style.opacity = '0'; }, 1400);
+  savedToastTimer = setTimeout(()=>{ toast.style.opacity = '0'; }, duration);
 }
 
 function glucoseLevel(v){
@@ -2487,7 +2497,9 @@ function showWetFoodWeighModal(){
         const waterNote=extraWater>0?wetBowlDiaryNote(date,time,`罐頭追加水 ${extraWater.toFixed(1)}g｜加水後＋碗 ${afterWaterWeight.toFixed(1)}g`,bowl.id):null;
         if(!save('罐頭秤重')){if(grams>0)day.food.pop();if(noFoodNote)day.noteEntries=day.noteEntries.filter(e=>e!==noFoodNote);if(waterNote)day.noteEntries=day.noteEntries.filter(e=>e!==waterNote);return;}
         bowl.mixed=mixNow;bowl.lastWeight=remaining;bowl.pendingWater=0;bowl.foodRemaining=Math.max(0,beforeFood-eaten);bowl.waterRemaining=Math.max(0,remaining-bowl.empty-bowl.foodRemaining);bowl.weighings=Array.isArray(bowl.weighings)?bowl.weighings:[];bowl.weighings.push(weighing);bowl.updatedAt=Date.now();storeWetBowl(bowl);markLocalChangeAndSync();
-        render();alert(`本次進食 ${grams.toFixed(2)}g｜剩餘 ${Math.max(0,beforeFood-eaten).toFixed(2)}g`);draw();
+        render();draw();
+        const weighSummary=`本次進食 ${grams.toFixed(2)}g｜剩餘 ${Math.max(0,beforeFood-eaten).toFixed(2)}g`;
+        if(grams>0)showFoodSaveProgress(date,weighSummary);else alert(weighSummary);
       }
     };
   }
@@ -2525,6 +2537,41 @@ function computeExpectedKcalSoFar(dailyTarget){
   const now = new Date();
   const minutesSinceMidnight = now.getHours()*60 + now.getMinutes();
   return dailyTarget * (minutesSinceMidnight/1440);
+}
+function foodSaveKcalFeedback(day,dateStr,now=new Date()){
+  const plan=loadFeedingPlan();
+  const planned=feedingPlanTotalKcal(plan);
+  const dailyTarget=Number(loadDailyKcalTarget());
+  const target=plan.length && !planned.anyMissing && planned.total>0 ? planned.total : dailyTarget;
+  const {totalKcal,anyKnown,missingBrands}=computeFoodKcalSoFar(day);
+  const groups=(day.food||[]).flatMap(e=>parseFoodEntryGroups(e.note));
+  const incomplete=missingBrands.length>0 || groups.some(g=>!Number.isFinite(g.grams)||!g.brands.length);
+  const estimated=groups.some(g=>g.brands.length>1);
+  const kcal=n=>Number(n.toFixed(1)).toString();
+  if(!anyKnown) return {tone:'estimated',text:'熱量未算出：請確認食物份量與熱量設定'};
+  const progress=`${dateStr===todayStr()?'今日':formatDateLabel(dateStr)}熱量 ${incomplete||estimated?'約 ':''}${kcal(totalKcal)}${target>0?' / '+kcal(target):''} 大卡`;
+  if(incomplete) return {tone:'estimated',text:progress+'（部分紀錄未完整計入）'};
+  if(!(target>0)) return {tone:'estimated',text:progress+'｜尚未設定每日目標'};
+  if(!estimated && totalKcal-target>0.05) return {tone:'over',text:progress+'｜超過目標 '+kcal(totalKcal-target)+' 大卡'};
+  if(!estimated && Math.abs(totalKcal-target)<=0.05) return {tone:'progress',text:progress+'｜已達標'};
+  if(estimated) return {tone:'estimated',text:progress+'｜混合食物份量為估算'};
+  const remaining='距目標 '+kcal(target-totalKcal)+' 大卡';
+  if(dateStr!==todayStr()) return {tone:'behind',text:progress+'｜'+remaining};
+  if(plan.length && !planned.anyMissing){
+    const minute=now.getHours()*60+now.getMinutes();
+    const expected=plan.reduce((sum,e)=>{
+      if(!/^([01]?\d|2[0-3]):[0-5]\d$/.test(e.time||'')) return sum;
+      const [h,m]=e.time.split(':').map(Number);
+      return h*60+m<=minute ? sum+(feedingPlanEventKcal(e)||0) : sum;
+    },0);
+    if(expected-totalKcal>0.05) return {tone:'behind',text:progress+'｜比目前餵食計畫少 '+kcal(expected-totalKcal)+' 大卡'};
+  }
+  return {tone:'progress',text:progress+'｜'+remaining};
+}
+function showFoodSaveProgress(dateStr, prefix='✓ 飲食已儲存'){
+  if(!data[dateStr]) return;
+  const feedback=foodSaveKcalFeedback(data[dateStr],dateStr);
+  showSavedToast(prefix+'\n'+feedback.text, feedback.tone, 5600);
 }
 function buildKcalProgressHtml(day, dateStr){
   const plan = loadFeedingPlan();
@@ -2715,18 +2762,22 @@ function openPlannedMealDialog(dateStr,key){
       alert('請輸入有效時間、食品及大於 0 的數量。');return;
     }
     const backup=JSON.stringify(day);
+    let addedFood=false;
     day._feedingPlanChecks=day._feedingPlanChecks||{};
     day._feedingPlanChecks[key]=status;
     if(status==='confirmed'){
       const note=`${type}：${brand} ${amount}${foodTypeUnit(type)}`;
       day.food=day.food||[];
-      if(!day.food.some(e=>e.time===time && (e.note||'')===note))
+      if(!day.food.some(e=>e.time===time && (e.note||'')===note)){
         day.food.push({time,note,_plannedMealKey:key});
+        addedFood=true;
+      }
     }
     if(!save({action:'planned-meal-'+status,date:dateStr})){
       data[dateStr]=JSON.parse(backup);return;
     }
     close();render();
+    if(addedFood)showFoodSaveProgress(dateStr);
   };
   overlay.querySelector('.planned-confirm').onclick=()=>finish('confirmed');
   overlay.querySelector('.planned-cancel').onclick=()=>finish('cancelled');
@@ -5277,7 +5328,9 @@ document.getElementById('saveBtn').addEventListener('click', ()=>{
     editContext = null;
     fPhoto.value = '';
     photoPreviewWrap.style.display = 'none';
+    const showFoodProgress=currentCat==='food';
     closeSheetFn();
+    if(showFoodProgress)showFoodSaveProgress(dateStr);
   } else {
     data = dataBackupBeforeSave;
     render();
