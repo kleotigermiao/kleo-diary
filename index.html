@@ -2549,7 +2549,7 @@ function foodDeficitInGrams(savedFoodNote, deficit){
   const amount=deficit/perGram;
   if(!Number.isFinite(amount)) return '';
   const gramsLabel=amount<0.1 ? '不到 0.1' : '約 '+Number(amount.toFixed(1));
-  return '\n換算成 '+brand+'：'+gramsLabel+' 克';
+  return '\n換算成 '+brand+'：還差 '+gramsLabel+' 克';
 }
 function foodSaveKcalFeedback(day,dateStr,now=new Date(),savedFoodNote=''){
   const plan=loadFeedingPlan();
