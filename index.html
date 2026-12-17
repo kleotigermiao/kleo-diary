@@ -2878,9 +2878,41 @@ function buildRemindersBanner(){
   return `<div class="reminders-banner">${lines.join('')}</div>`;
 }
 // ---- Daily data lock ----
-function isDayLocked(dateStr){
-  return !!(data[dateStr] && data[dateStr]._locked);
+// Apply the cutoff at read/write time without saving or uploading the diary.
+const AUTO_LOCK_FIRST_DATE = '2026-12-15';
+function dayAutoLockCutoff(dateStr){
+  if(typeof dateStr!=='string' || dateStr<AUTO_LOCK_FIRST_DATE || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const [year,month,day] = dateStr.split('-').map(Number);
+  return new Date(year,month-1,day+1,8,0,0,0).getTime();
 }
+function isDayLocked(dateStr, now = Date.now()){
+  const day = data[dateStr];
+  if(day?._locked) return true;
+  const cutoff = dayAutoLockCutoff(dateStr);
+  if(cutoff===null || now<cutoff) return false;
+  // An intentional manual unlock after the cutoff survives reopening and sync.
+  return !(day?._locked===false && Number(day._lockStateUpdatedAt)>=cutoff);
+}
+let dayLockRefreshTimer;
+function refreshDayLockButtons(){
+  clearTimeout(dayLockRefreshTimer);
+  if(document.hidden) return;
+  const now = new Date();
+  document.querySelectorAll('.day-lock-btn').forEach(btn=>{
+    const locked = isDayLocked(btn.dataset.date, now.getTime());
+    if(btn.dataset.locked===(locked?'1':'0')) return;
+    btn.dataset.locked = locked?'1':'0';
+    btn.title = locked?'解鎖當日資料':'鎖定當日資料';
+    btn.style.background = locked?'#FFF3CD':'transparent';
+    btn.textContent = locked?'🔒 已鎖定':'🔓 鎖定';
+  });
+  const next = new Date(now);
+  next.setHours(8,0,0,0);
+  if(next<=now) next.setDate(next.getDate()+1);
+  dayLockRefreshTimer = setTimeout(refreshDayLockButtons,next-now+50);
+}
+document.addEventListener('visibilitychange',refreshDayLockButtons);
+window.addEventListener('pageshow',refreshDayLockButtons);
 function lockedDayWarning(dateStr){
   alert(`⚠️ ${dateStr} 已鎖定，無法新增、修改或刪除紀錄。\n如需修改，請先解鎖該日資料。`);
 }
