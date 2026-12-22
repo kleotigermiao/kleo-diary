@@ -868,6 +868,14 @@ textarea{resize:vertical; min-height:64px;}
   .ampm-note-preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 }
 .ampm-bg-number{display:inline-block;font-size:calc(1em - 1px);white-space:nowrap;overflow-wrap:normal;word-break:normal;font-variant-numeric:tabular-nums}
+/* Multi-food portions: long names wrap without pushing the amount off-screen. */
+.food-brand-section,.food-amount-area{min-width:0;max-width:100%;}
+.food-brand-amount-row{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(88px,30%);align-items:center;
+  gap:8px;margin-top:6px;width:100%;min-width:0;
+}
+.food-brand-amount-row > label{margin:0;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4;}
+.food-brand-amount-row > .food-brand-amount{width:100%;min-width:0;max-width:100%;}
 </style>
 </head>
 <body>
@@ -4895,9 +4903,9 @@ function setCategory(cat){
             <button type="button" class="unit-toggle-btn" data-type="${escapeHtml(type)}" style="margin-left:auto;background:none;border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:11px;color:var(--ink-soft);cursor:pointer;">單位：${unit}（點擊切換）</button>
           </div>
           ${brands.map(b=>`
-            <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-              <label style="margin:0;flex-shrink:0;min-width:90px;">${escapeHtml(b)}</label>
-              <input type="text" inputmode="decimal" class="food-brand-amount" data-brand="${escapeHtml(b)}" placeholder="例如 ${unit==='顆' ? '1' : '5'}">
+            <div class="food-brand-amount-row">
+              <label>${escapeHtml(b)}</label>
+              <input type="text" inputmode="decimal" class="food-brand-amount" data-brand="${escapeHtml(b)}" aria-label="${escapeHtml(b)} 份量 (${unit})" placeholder="例如 ${unit==='顆' ? '1' : '5'}">
             </div>
           `).join('')}
         `;
