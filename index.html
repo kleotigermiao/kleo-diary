@@ -1897,7 +1897,7 @@ function renameFoodBrand(type, oldName, newName){
   const plan=loadFeedingPlan();
   let planChanged=false;
   plan.forEach(ev=>{
-    if(ev.type===type && ev.brand===oldName){ev.brand=newName;planChanged=true;}
+    feedingPlanFoods(ev).forEach(f=>{if(f.type===type && f.brand===oldName){f.brand=newName;planChanged=true;}});
   });
   if(planChanged) saveFeedingPlan(plan);
   const brands = loadFoodBrands(type);
@@ -2221,7 +2221,7 @@ function mergePetbankState(remote,force){
   }
 }
 function petbankMeals(plan){
-  return (plan||[]).filter(ev=>ev.feeder===true && ev.type==='乾糧' && /^([01]\d|2[0-3]):[0-5]\d$/.test(ev.time||'')).sort((a,b)=>a.time.localeCompare(b.time));
+  return (plan||[]).filter(ev=>ev.feeder===true && feedingPlanHasDry(ev) && /^([01]\d|2[0-3]):[0-5]\d$/.test(ev.time||'')).sort((a,b)=>a.time.localeCompare(b.time));
 }
 function petbankPlanKey(meals){return meals.map(ev=>`${ev.time}/${petbankMealSlots(ev)}`).join('|');}
 function petbankNeedsCalibration(state,meals){
@@ -2513,17 +2513,24 @@ function showWetFoodWeighModal(){
   }
   draw();
 }
-function feedingPlanEventKcal(ev){
+function feedingPlanFoods(ev){return ev?.extraFood?[ev,ev.extraFood]:[ev];}
+function feedingPlanHasDry(ev){return feedingPlanFoods(ev).some(f=>f?.type==='乾糧');}
+function feedingPlanFoodNote(ev){return feedingPlanFoods(ev).map(f=>`${f.type}：${f.brand} ${f.amount}${foodTypeUnit(f.type)}`).join('、');}
+function feedingPlanFoodKcal(ev){
   const brandKcal = loadFoodBrandKcal();
   const perUnit = brandKcal[ev.type+'::'+resolveFoodBrand(ev.type,ev.brand)];
   if(perUnit==null) return null;
   return perUnit * (parseFloat(ev.amount)||0);
 }
+function feedingPlanEventKcal(ev){
+  const values=feedingPlanFoods(ev).map(feedingPlanFoodKcal);
+  return values.every(v=>v==null)?null:values.reduce((sum,v)=>sum+(v||0),0);
+}
 function feedingPlanTotalKcal(plan){
   let total = 0, anyMissing = false;
   plan.forEach(ev=>{
     const k = feedingPlanEventKcal(ev);
-    if(k==null) anyMissing = true; else total += k;
+    if(feedingPlanFoods(ev).some(f=>feedingPlanFoodKcal(f)==null)) anyMissing=true; if(k!=null) total += k;
   });
   return { total, anyMissing };
 }
@@ -2698,7 +2705,7 @@ function buildKcalProgressHtml(day, dateStr){
 
 // Planned meals are visual placeholders, not food entries until confirmed.
 function plannedMealKey(ev, index){
-  return [index, ev.time||'', ev.type||'', ev.brand||'', String(ev.amount||'')].join('|');
+  return [index, ev.time||'', ev.type||'', ev.brand||'', String(ev.amount||''), ...(ev.extraFood?[ev.extraFood.type,ev.extraFood.brand,String(ev.extraFood.amount)]:[])].join('|');
 }
 function plannedMealItems(dateStr, day){
   const plan=loadFeedingPlan(), checks=day._feedingPlanChecks||{};
@@ -2707,7 +2714,7 @@ function plannedMealItems(dateStr, day){
   return plan.map((ev,index)=>{
     const key=plannedMealKey(ev,index), state=checks[key];
     if(state==='cancelled' || state==='confirmed') return null;
-    const note=`${ev.type}：${ev.brand} ${ev.amount}${foodTypeUnit(ev.type)}`;
+    const note=feedingPlanFoodNote(ev);
     // Do not propose duplicating an already manually logged meal.
     if((day.food||[]).some(e=>e._plannedMealKey===key || (e.time===ev.time && (e.note||'').trim()===note))) return null;
     return {key,ev,note};
@@ -2735,7 +2742,7 @@ function openPlannedMealDialog(dateStr,key){
   overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.42);z-index:350;display:flex;align-items:center;justify-content:center;padding:18px;';
   const types=loadFoodTypes();
   const typeOptions=types.map(t=>`<option value="${escapeHtml(t)}"${t===ev.type?' selected':''}>${escapeHtml(t)}</option>`).join('');
-  overlay.innerHTML=`<div style="width:100%;max-width:390px;background:var(--paper);padding:18px;border-radius:14px;color:var(--ink);">
+  overlay.innerHTML=`<div style="width:100%;max-width:390px;max-height:85vh;overflow-y:auto;background:var(--paper);padding:18px;border-radius:14px;color:var(--ink);">
     <h3 style="margin:0 0 12px;">確認計畫餵食</h3>
     <label style="font-size:12px;">實際時間</label>
     <div style="display:flex;align-items:center;gap:8px;margin:5px 0 10px;">
@@ -2748,6 +2755,13 @@ function openPlannedMealDialog(dateStr,key){
     <select class="planned-brand" style="display:block;width:100%;box-sizing:border-box;margin:5px 0 10px;padding:8px;"></select>
     <label style="font-size:12px;">實際數量 <span class="planned-unit"></span></label>
     <input class="planned-amount" type="number" min="0" step="any" value="${escapeHtml(String(ev.amount))}" style="display:block;width:100%;box-sizing:border-box;margin:5px 0 12px;padding:8px;">
+    ${ev.extraFood?`<div style="border-top:1px solid var(--line);padding-top:8px;">
+      <label style="font-size:12px;">第二種食物</label>
+      <select class="planned-extra-type" style="display:block;width:100%;margin:5px 0 8px;padding:8px;">${types.map(t=>`<option value="${escapeHtml(t)}"${t===ev.extraFood.type?' selected':''}>${escapeHtml(t)}</option>`).join('')}</select>
+      <select class="planned-extra-brand" style="display:block;width:100%;margin:5px 0 8px;padding:8px;"></select>
+      <label style="font-size:12px;">實際數量 <span class="planned-extra-unit"></span></label>
+      <input class="planned-extra-amount" type="number" min="0" step="any" value="${escapeHtml(String(ev.extraFood.amount))}" style="display:block;width:100%;box-sizing:border-box;margin:5px 0 12px;padding:8px;">
+    </div>`:''}
     <div style="display:flex;gap:7px;flex-wrap:wrap;">
       <button class="planned-confirm sync-btn" style="flex:1;padding:10px;">✓ 確認並記錄</button>
       <button class="planned-cancel sync-btn" style="flex:1;padding:10px;">未執行</button>
@@ -2768,6 +2782,11 @@ function openPlannedMealDialog(dateStr,key){
   }
   typeSelect.addEventListener('change',()=>updatePlannedBrands(''));
   updatePlannedBrands(ev.brand);
+  const extraType=overlay.querySelector('.planned-extra-type'),extraBrand=overlay.querySelector('.planned-extra-brand');
+  if(extraType){
+    const updateExtra=(selected)=>{extraBrand.innerHTML=activeFoodBrands(extraType.value,selected).map(b=>`<option value="${escapeHtml(b)}"${b===selected?' selected':''}>${escapeHtml(b)}</option>`).join('');overlay.querySelector('.planned-extra-unit').textContent=`（${foodTypeUnit(extraType.value)}）`;};
+    extraType.onchange=()=>updateExtra('');updateExtra(ev.extraFood.brand);
+  }
   document.body.appendChild(overlay);
   const close=()=>overlay.remove();
   overlay.addEventListener('click',e=>{if(e.target===overlay)close();});
@@ -2778,8 +2797,9 @@ function openPlannedMealDialog(dateStr,key){
     const type=typeSelect.value;
     const brand=brandSelect.value;
     const amount=Number(overlay.querySelector('.planned-amount').value);
+    const extraFood=extraType?{type:extraType.value,brand:extraBrand.value,amount:Number(overlay.querySelector('.planned-extra-amount').value)}:null;
     const validTime=/^([01]\d|2[0-3]):[0-5]\d$/.test(time);
-    if(status==='confirmed' && (!validTime||!type||!brand||!Number.isFinite(amount)||amount<=0)){
+    if(status==='confirmed' && (!validTime||!type||!brand||!Number.isFinite(amount)||amount<0||(!extraFood&&amount<=0)||(extraFood&&(!extraFood.type||!extraFood.brand||!Number.isFinite(extraFood.amount)||extraFood.amount<0||amount+extraFood.amount<=0)))){
       alert('請輸入有效時間、食品及大於 0 的數量。');return;
     }
     const backup=JSON.stringify(day);
@@ -2787,7 +2807,7 @@ function openPlannedMealDialog(dateStr,key){
     day._feedingPlanChecks=day._feedingPlanChecks||{};
     day._feedingPlanChecks[key]=status;
     if(status==='confirmed'){
-      const note=`${type}：${brand} ${amount}${foodTypeUnit(type)}`;
+      const note=[{type,brand,amount},extraFood].filter(f=>f&&f.amount>0).map(f=>`${f.type}：${f.brand} ${f.amount}${foodTypeUnit(f.type)}`).join('、');
       day.food=day.food||[];
       if(!day.food.some(e=>e.time===time && (e.note||'')===note)){
         day.food.push({time,note,_plannedMealKey:key});
@@ -9048,11 +9068,11 @@ function clearPhotosOlderThan(days){
 function feedingPlanCategorySummary(plan){
   const categories=['乾糧','罐頭','零食'];
   return categories.map(type=>{
-    const items=plan.filter(ev=>ev.type===type);
+    const items=plan.flatMap(feedingPlanFoods).filter(ev=>ev.type===type);
     const grams=items.reduce((sum,ev)=>sum+(Number.parseFloat(ev.amount)||0),0);
     let kcal=0, missing=false;
     items.forEach(ev=>{
-      const value=feedingPlanEventKcal(ev);
+      const value=feedingPlanFoodKcal(ev);
       if(value==null) missing=true; else kcal+=value;
     });
     return {type,grams,kcal,missing,unit:foodTypeUnit(type)};
@@ -9079,7 +9099,7 @@ function showFeedingPlanModal(){
   const close = ()=> overlay.remove();
   overlay.addEventListener('click', (e)=>{ if(e.target===overlay) close(); });
 
-  let plan = loadFeedingPlan().map(ev=>Object.assign({}, ev)); // working copy
+  let plan = loadFeedingPlan().map(ev=>({...ev,...(ev.extraFood?{extraFood:{...ev.extraFood}}:{})})); // working copy
   const types = loadFoodTypes();
   let petbankDetailsOpen=false;
 
@@ -9203,23 +9223,38 @@ function showFeedingPlanModal(){
             <option value="">品項</option>
             ${brands.map(b=>`<option value="${escapeHtml(b)}" ${b===ev.brand?'selected':''}>${escapeHtml(b)}</option>`).join('')}
           </select>
-          <label class="fp-auto-label"><input type="checkbox" class="fp-petbank" ${ev.feeder?'checked':''} ${ev.type!=='乾糧'?'disabled':''}>自動餵食</label>
-          <select class="fp-petbank-slots" aria-label="餵食格數" ${ev.type==='乾糧'&&ev.feeder?'':'disabled hidden'}>
+          <label class="fp-auto-label"><input type="checkbox" class="fp-petbank" ${ev.feeder?'checked':''} ${!feedingPlanHasDry(ev)?'disabled':''}>自動餵食</label>
+          <select class="fp-petbank-slots" aria-label="餵食格數" ${feedingPlanHasDry(ev)&&ev.feeder?'':'disabled hidden'}>
             ${Array.from({length:15},(_,i)=>i+1).map(n=>`<option value="${n}" ${n===petbankMealSlots(ev)?'selected':''}>${n} 格</option>`).join('')}
           </select>
         </div>
+        <div class="fp-extra" style="margin-top:5px;">
+          ${ev.extraFood?`<div class="fp-main" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;">
+            <span style="font-size:12px;">食物 2</span>
+            <select class="fp-extra-type" aria-label="第二種食物種類"><option value="">種類</option>${types.map(t=>`<option value="${escapeHtml(t)}" ${t===ev.extraFood.type?'selected':''}>${escapeHtml(t)}</option>`).join('')}</select>
+            <div class="fp-amount-wrap"><input type="text" inputmode="decimal" class="fp-extra-amount" aria-label="第二種食物份量" value="${escapeHtml(String(ev.extraFood.amount??''))}"><span class="fp-unit">${escapeHtml(foodTypeUnit(ev.extraFood.type))}</span></div>
+            <button type="button" class="fp-extra-remove fp-remove" aria-label="刪除第二種食物">✕</button>
+          </div><div class="fp-detail"><select class="fp-extra-brand" aria-label="第二種食物品項" style="flex:1;min-width:0;"><option value="">品項</option>${(ev.extraFood.type?activeFoodBrands(ev.extraFood.type,ev.extraFood.brand):[]).map(b=>`<option value="${escapeHtml(b)}" ${b===ev.extraFood.brand?'selected':''}>${escapeHtml(b)}</option>`).join('')}</select></div>`:`<button type="button" class="fp-extra-add edit-feeding-plan-link" style="font-size:12px;">＋ 食物 2</button>`}
+        </div>
       `;
+      const extra=row.querySelector('.fp-extra');
       rowsEl.appendChild(row);
       const timeInput = row.querySelector('.fp-time');
       timeInput.addEventListener('focus', ()=>{ timeInput.select(); });
       timeInput.addEventListener('input', e=>{ autoFormatTimeInput(e.target); ev.time = e.target.value.trim(); });
       timeInput.addEventListener('change', renderPetbankPanel);
-      row.querySelector('.fp-type').addEventListener('change', e=>{ ev.type = e.target.value; ev.brand = ''; if(ev.type!=='乾糧')ev.feeder=false; render(); });
+      row.querySelector('.fp-type').addEventListener('change', e=>{ ev.type = e.target.value; ev.brand = ''; if(!feedingPlanHasDry(ev))ev.feeder=false; render(); });
       const slotSelect=row.querySelector('.fp-petbank-slots');
       row.querySelector('.fp-petbank').addEventListener('change', e=>{ev.feeder=e.target.checked;slotSelect.disabled=!ev.feeder;slotSelect.hidden=!ev.feeder;renderPetbankPanel();});
       slotSelect.addEventListener('change',()=>{ev.feederSlots=Number(slotSelect.value);renderPetbankPanel();});
       row.querySelector('.fp-brand').addEventListener('change', e=>{ ev.brand = e.target.value; refreshTotalOnly(); });
       row.querySelector('.fp-amount').addEventListener('input', e=>{ ev.amount = e.target.value.trim(); refreshTotalOnly(); });
+      if(ev.extraFood){
+        extra.querySelector('.fp-extra-type').onchange=e=>{ev.extraFood.type=e.target.value;ev.extraFood.brand='';if(!feedingPlanHasDry(ev))ev.feeder=false;render();};
+        extra.querySelector('.fp-extra-brand').onchange=e=>{ev.extraFood.brand=e.target.value;refreshTotalOnly();};
+        extra.querySelector('.fp-extra-amount').oninput=e=>{ev.extraFood.amount=e.target.value.trim();refreshTotalOnly();};
+        extra.querySelector('.fp-extra-remove').onclick=()=>{delete ev.extraFood;if(!feedingPlanHasDry(ev))ev.feeder=false;render();};
+      }else extra.querySelector('.fp-extra-add').onclick=()=>{ev.extraFood={type:ev.type,brand:'',amount:''};render();};
       row.querySelector('.fp-remove').addEventListener('click', ()=>{ plan.splice(i,1); render(); });
     });
     document.getElementById('addFeedingPlanRowBtn').addEventListener('click', ()=>{
@@ -9227,7 +9262,9 @@ function showFeedingPlanModal(){
       render();
     });
     document.getElementById('saveFeedingPlanBtn').addEventListener('click', ()=>{
-      const cleaned = plan.filter(ev=>ev.time && ev.type && ev.brand && ev.amount).map(ev=>ev.feeder===true&&ev.type==='乾糧'?{...ev,feederSlots:petbankMealSlots(ev)}:ev).sort((a,b)=>a.time.localeCompare(b.time));
+      const validFood=f=>f.type&&f.brand&&Number.isFinite(Number(f.amount))&&Number(f.amount)>0;
+      if(plan.some(ev=>ev.extraFood&&(!validFood(ev)||!validFood(ev.extraFood)))){alert('請填妥混糧餐的兩種食物及份量。');return;}
+      const cleaned = plan.filter(ev=>ev.time && ev.type && ev.brand && ev.amount).map(ev=>ev.feeder===true&&feedingPlanHasDry(ev)?{...ev,feederSlots:petbankMealSlots(ev)}:ev).sort((a,b)=>a.time.localeCompare(b.time));
       saveFeedingPlan(cleaned);
       window.render();
       close();
@@ -9354,7 +9391,7 @@ function showKcalSettingsModal(){
       });
     });
     const plan=loadFeedingPlan();let planChanged=false;
-    plan.forEach(ev=>{if(ev.type===old.type&&ev.brand===old.brand){ev.brand=target;planChanged=true;}});
+    plan.forEach(ev=>feedingPlanFoods(ev).forEach(f=>{if(f.type===old.type&&f.brand===old.brand){f.brand=target;planChanged=true;}}));
     if(planChanged)saveFeedingPlan(plan);
     const bowl=loadWetBowl();
     if(bowl&&old.type==='罐頭'&&bowl.brand===old.brand){bowl.brand=target;bowl.updatedAt=Date.now();storeWetBowl(bowl);}
@@ -9466,7 +9503,7 @@ function routineHtml(){
  <button type="button" class="sync-btn" id="routineEditBtn" ${sopEditing?'disabled':''} style="margin:10px 0;">編輯 Routine</button>
  ${ROUTINE_FIELDS.map(([key,label])=>`<div style="margin:12px 0;"><strong>${label}</strong><div style="white-space:pre-wrap;line-height:1.8;">${escapeHtml(r[key]||'待填寫／確認')}</div></div>`).join('')}
  <h3>飲食｜目前餵食計畫</h3>
- ${plan.length?plan.map(ev=>`<div style="padding:8px 0;border-bottom:1px solid var(--line);">${escapeHtml(ev.time||'未定時間')}｜${ev.feeder?'🐟 自動':'✋ 手動'}｜${escapeHtml(ev.type||'')} ${escapeHtml(ev.brand||'')} ${escapeHtml(String(ev.amount??''))} ${escapeHtml(ev.unit||foodTypeUnit(ev.type)||'g')}</div>`).join(''):'尚未設定餵食計畫'}
+ ${plan.length?plan.map(ev=>`<div style="padding:8px 0;border-bottom:1px solid var(--line);">${escapeHtml(ev.time||'未定時間')}｜${ev.feeder?'🐟 自動':'✋ 手動'}｜${escapeHtml(feedingPlanFoodNote(ev))}</div>`).join(''):'尚未設定餵食計畫'}
  <p style="font-size:12px;">餵食內容直接帶出目前計畫；請至餵食計畫修改。</p>
  ${(r.media||[]).map(m=>{const url=routineMediaUrl(m.url);if(!url)return '';return `<figure style="margin:16px 0;">${m.type==='video'?`<video controls playsinline preload="metadata" style="display:block;width:100%;max-height:70vh;" src="${escapeHtml(url)}"></video><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">開啟影片</a>`:`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(url)}" alt="${escapeHtml(m.caption||'操作示範')}" loading="lazy" style="display:block;width:100%;height:auto;object-fit:contain;"></a>`}<figcaption style="white-space:pre-wrap;line-height:1.6;">${escapeHtml(m.caption||'')}</figcaption></figure>`;}).join('')}
  </section>`;
