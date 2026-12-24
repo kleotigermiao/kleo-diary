@@ -7706,6 +7706,46 @@ function supplyAlerts(){
   });
   return alerts;
 }
+// Record each activation as an independent, timestamped diary note.
+function activateSensorWithDiaryNote(){
+  const now=new Date(), stamp=now.getTime();
+  const date=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+  const time=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
+  if(isDayLocked(date)){lockedDayWarning(date);return false;}
+  const activatedAt=date+'T'+time, noteId='libre-activated-'+activatedAt;
+  const previousDay=data[date], previousSensor=supplies.sensor;
+  const day=previousDay||{glucose:[],insulin:[],vomit:[],stool:[],urine:[],water:[],med:[],food:[],weight:[],respRate:[],bloodKetone:[],urinalysis:[],mood:[],appetite:[],noteEntries:[],notes:''};
+  const existingNotes=day.noteEntries||[];
+  if(existingNotes.some(e=>e._id===noteId)&&previousSensor.activatedAt===activatedAt)return true;
+  let previousSuppliesRaw,previousDiaryRaw,previousModifiedRaw,stored=false;
+  const restore=(key,value)=>{try{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch(e){}};
+  try{
+    previousSuppliesRaw=localStorage.getItem(SUPPLIES_KEY);
+    previousDiaryRaw=localStorage.getItem(STORAGE_KEY);
+    previousModifiedRaw=localStorage.getItem('kleo-last-modified');
+    supplies.sensor={...previousSensor,activatedAt,lastModifiedAt:stamp};
+    const payload=JSON.stringify(supplies);
+    stored=true;
+    localStorage.setItem(SUPPLIES_KEY,payload);
+    if(localStorage.getItem(SUPPLIES_KEY)!==payload)throw new Error('庫存讀回驗證失敗');
+    if(!existingNotes.some(e=>e._id===noteId)){
+      data[date]={...day,noteEntries:[...existingNotes,{time,note:'啟用新 Libre 感測器',showTime:true,_id:noteId,_updatedAt:stamp}]};
+    }
+    if(!save({action:'sensor-activation',date,time}))throw new Error('日記備註未儲存');
+  }catch(e){
+    supplies.sensor=previousSensor;
+    if(previousDay)data[date]=previousDay;else delete data[date];
+    if(stored){
+      restore(SUPPLIES_KEY,previousSuppliesRaw);
+      restore(STORAGE_KEY,previousDiaryRaw);
+      restore('kleo-last-modified',previousModifiedRaw);
+    }
+    alert('新感測器啟用紀錄未完成，請重新試一次：'+e.message);
+    return false;
+  }
+  markLocalChangeAndSync();
+  return true;
+}
 function renderSupplies(){
   const el = document.getElementById('suppliesContent');
   const rates = estimateSupplyRates();
@@ -7942,11 +7982,10 @@ function renderSupplies(){
     saveSupplies();
   });
   document.getElementById('sensorActivateBtn').addEventListener('click', ()=>{
-    supplies.sensor.activatedAt = todayStr()+'T'+nowTime();
-    supplies.sensor.lastModifiedAt = Date.now();
-    saveSupplies();
+    if(!activateSensorWithDiaryNote())return;
     renderSupplies();
     renderCalendar();
+    render();
   });
   const sensorCancelBtn = document.getElementById('sensorCancelBtn');
   if(sensorCancelBtn){
