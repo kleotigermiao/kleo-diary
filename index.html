@@ -9117,8 +9117,22 @@ function feedingPlanCategorySummary(plan){
     return {type,grams,kcal,missing,unit:foodTypeUnit(type)};
   });
 }
+function feedingPlanBrandSummary(plan){
+  const groups=new Map();
+  (plan||[]).flatMap(feedingPlanFoods).forEach(food=>{
+    if(!food?.type||!food.brand)return;
+    const amount=Number(food.amount);
+    if(!Number.isFinite(amount)||amount<=0)return;
+    const brand=resolveFoodBrand(food.type,food.brand);
+    const key=JSON.stringify([food.type,brand]);
+    if(!groups.has(key))groups.set(key,{type:food.type,brand,amount:0,unit:foodTypeUnit(food.type)});
+    groups.get(key).amount+=amount;
+  });
+  const order={'乾糧':0,'罐頭':1,'零食':2};
+  return [...groups.values()].sort((a,b)=>(order[a.type]??99)-(order[b.type]??99)||a.brand.localeCompare(b.brand));
+}
 function feedingPlanSummaryHtml(plan){
-  const summaries=feedingPlanCategorySummary(plan);
+  const summaries=feedingPlanCategorySummary(plan),brands=feedingPlanBrandSummary(plan);
   const {total,anyMissing}=feedingPlanTotalKcal(plan);
   return `<div style="font-weight:700;margin-bottom:7px;">每日餵食計畫加總</div>
     ${summaries.map(item=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line,#ddd);">
@@ -9126,7 +9140,10 @@ function feedingPlanSummaryHtml(plan){
       <strong>${item.kcal.toFixed(1)} kcal${item.missing?' *':''}</strong>
     </div>`).join('')}
     <div style="display:flex;justify-content:space-between;gap:8px;margin-top:9px;font-weight:700;"><span>合計熱量</span><span>${total.toFixed(1)} kcal</span></div>
-    ${anyMissing?'<div style="color:#B23A48;font-size:12px;margin-top:6px;">* 有品牌尚未設定熱量密度，熱量合計不完整。</div>':''}`;
+    ${anyMissing?'<div style="color:#B23A48;font-size:12px;margin-top:6px;">* 有品牌尚未設定熱量密度，熱量合計不完整。</div>':''}
+    ${brands.length?`<div style="border-top:1px solid var(--line,#ddd);margin-top:10px;padding-top:8px;font-weight:700;">各品項每日總量</div>
+      ${brands.map(item=>`<div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line,#ddd);">
+        <span style="min-width:0;overflow-wrap:anywhere;">${escapeHtml(item.brand)}${brands.some(b=>b!==item&&b.brand===item.brand)?` <span style="color:var(--ink-soft);">（${escapeHtml(item.type)}）</span>`:''}</span><strong style="white-space:nowrap;flex-shrink:0;">${Number(item.amount.toFixed(3))} ${escapeHtml(item.unit)}</strong></div>`).join('')}`:''}`;
 }
 function showFeedingPlanModal(){
   const overlay = document.createElement('div');
