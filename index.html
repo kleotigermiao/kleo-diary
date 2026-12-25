@@ -896,6 +896,8 @@ textarea{resize:vertical; min-height:64px;}
           <button type="button" class="more-menu-item" id="refreshBtn">重新整理</button>
           <button type="button" class="more-menu-item" id="viewLogMenuItem">查看診斷紀錄</button>
           <button type="button" class="more-menu-item" id="privateFillMenuItem">私人填表連結</button>
+          <button type="button" class="more-menu-item" id="privatePhotoSyncMenuItem">同步私人照片</button>
+          <button type="button" class="more-menu-item" id="privatePhotoFolderMenuItem">私人照片資料夾</button>
           <button type="button" class="more-menu-item" id="checkStorageMenuItem">檢查目前用量</button>
           <button type="button" class="more-menu-item" id="backupBtn">完整備份</button>
           <button type="button" class="more-menu-item" id="importBtn">匯入（從完整備份／從CSV）</button>
@@ -1340,6 +1342,7 @@ function diagnosticSaveEntry(l){
   if(!l.success) return true;
   const extra = String(l.extra||'');
   return extra === 'private filling copy updated' ||
+    extra === 'private photos updated' ||
     extra === 'gpt-link mirror updated' ||
     extra === 'sync unchanged; cloud verified' ||
     extra.startsWith('push confirmed');
@@ -2121,6 +2124,134 @@ const FOOD_ALIASES_KEY='kleo-food-brand-aliases-v1';
 function loadFoodAliases(){try{return JSON.parse(localStorage.getItem(FOOD_ALIASES_KEY)||'{}');}catch(e){return {};}}
 function resolveFoodBrand(type,brand){const aliases=loadFoodAliases();const seen=new Set();let value=brand;while(aliases[type+'::'+value]&&!seen.has(value)){seen.add(value);value=aliases[type+'::'+value];}return value;}
 function saveFoodAlias(type,oldName,newName){const aliases=loadFoodAliases();aliases[type+'::'+oldName]=newName;localStorage.setItem(FOOD_ALIASES_KEY,JSON.stringify(aliases));markLocalChangeAndSync();}
+
+
+// ---- Dry-food transition: date-effective targets, actual diary intake only ----
+const FOOD_TRANSITION_KEY='kleo-food-transition-v1';
+function normalizeFoodTransitions(value){
+  const out={};
+  for(const [date,row] of Object.entries(value||{})){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!row||!Number.isFinite(row.at))continue;
+    if(row.enabled===false){out[date]={at:row.at,enabled:false};continue;}
+    if(typeof row.oldBrand!=='string'||typeof row.newBrand!=='string'||!row.oldBrand||!row.newBrand||row.oldBrand===row.newBrand)continue;
+    const newPct=row.newPct==null?null:Number(row.newPct),totalGrams=row.totalGrams==null?null:Number(row.totalGrams);
+    if(newPct!==null&&(!Number.isFinite(newPct)||newPct<0||newPct>100))continue;
+    if(totalGrams!==null&&(!Number.isFinite(totalGrams)||totalGrams<=0))continue;
+    out[date]={at:row.at,enabled:true,oldBrand:row.oldBrand,newBrand:row.newBrand,newPct,totalGrams};
+  }
+  return out;
+}
+function loadFoodTransitions(){
+  try{return normalizeFoodTransitions(JSON.parse(localStorage.getItem(FOOD_TRANSITION_KEY)||'{}'));}catch(e){return {};}
+}
+function mergeFoodTransitions(remote){
+  if(!remote)return;
+  const state=loadFoodTransitions();
+  for(const [date,row] of Object.entries(normalizeFoodTransitions(remote))){
+    if(!state[date]||row.at>state[date].at)state[date]=row;
+  }
+  localStorage.setItem(FOOD_TRANSITION_KEY,JSON.stringify(state));
+}
+function saveFoodTransition(date,setting){
+  const state=loadFoodTransitions();
+  const at=Math.max(Date.now(),(state[date]?.at||0)+1,(Number(localStorage.getItem('kleo-last-modified'))||0)+1);
+  state[date]={...setting,at};
+  localStorage.setItem(FOOD_TRANSITION_KEY,JSON.stringify(normalizeFoodTransitions(state)));
+  markLocalChangeAndSync();
+}
+function activeFoodTransition(date,state=loadFoodTransitions()){
+  const effective=Object.keys(state).filter(d=>d<=date).sort().pop();
+  return effective?state[effective]:null;
+}
+function getDryTransitionBrands(){
+  return [...new Set(loadFoodBrands('乾糧').map(b=>resolveFoodBrand('乾糧',b)))];
+}
+function getDefaultFoodTransition(brands=getDryTransitionBrands()){
+  const oldBrand=brands.find(b=>/^YA\s+LID\s+Zero/i.test(b))||brands.find(b=>/^YA(?:\s|$)/i.test(b));
+  const newBrand=brands.find(b=>/^Royal\s+Canin.*Gastrointestinal/i.test(b))||brands.find(b=>/^Royal\s+Canin(?:\s|$)/i.test(b));
+  return oldBrand&&newBrand?{enabled:true,oldBrand,newBrand,newPct:null,totalGrams:null}:null;
+}
+function dryTransitionIntake(day,setting){
+  const old=resolveFoodBrand('乾糧',setting.oldBrand),next=resolveFoodBrand('乾糧',setting.newBrand);
+  const result={oldGrams:0,newGrams:0,otherGrams:0,unallocatedGrams:0,unknownEntries:0};
+  if(old===next)return null;
+  for(const entry of (day.food||[])){
+    for(const group of parseFoodEntryGroups(entry.note)){
+      if(group.type!=='乾糧'||group.unit!=='g')continue;
+      if(group.grams==null||!Number.isFinite(group.grams)||group.grams<0){result.unknownEntries++;continue;}
+      const brands=[...new Set(group.brands.map(b=>resolveFoodBrand('乾糧',b)))];
+      if(brands.length!==1){result.unallocatedGrams+=group.grams;continue;}
+      if(brands[0]===old)result.oldGrams+=group.grams;
+      else if(brands[0]===next)result.newGrams+=group.grams;
+      else result.otherGrams+=group.grams;
+    }
+  }
+  return result;
+}
+function shortTransitionBrand(brand){
+  if(/^YA(?:\s|$)/i.test(brand))return brand;
+  if(/^Royal\s+Canin.*Gastrointestinal/i.test(brand))return 'Royal Canin GI';
+  return brand;
+}
+function formatTransitionAmount(n){return Number(n.toFixed(1));}
+function foodTransitionHtml(day,date,state,defaultSetting){
+  const current=date===todayStr();
+  const specified=activeFoodTransition(date,state);
+  const todaySetting=activeFoodTransition(todayStr(),state);
+  const setting=specified||(todaySetting?.enabled!==false?todaySetting:null)||defaultSetting;
+  const btn=current?'<button type="button" id="foodTransitionSettingsBtn" style="border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);padding:4px 8px;cursor:pointer;">設定</button>':'';
+  if(!setting||setting.enabled===false){
+    return current?'<div class="food-stats-widget" style="display:flex;align-items:center;justify-content:space-between;">換食比例 '+btn+'</div>':'';
+  }
+  const actual=dryTransitionIntake(day,setting);
+  if(!actual)return current?'<div class="food-stats-widget">換食品牌重複 '+btn+'</div>':'';
+  const total=actual.oldGrams+actual.newGrams;
+  if(!current&&!specified&&total===0)return '';
+  const oldLabel=escapeHtml(shortTransitionBrand(resolveFoodBrand('乾糧',setting.oldBrand)));
+  const newLabel=escapeHtml(shortTransitionBrand(resolveFoodBrand('乾糧',setting.newBrand)));
+  const pct=total?actual.newGrams/total*100:null;
+  const target=specified?.enabled?specified.newPct:null;
+  let targetLine=target==null?(current?'尚未設定目標':''):'目標 '+formatTransitionAmount(100-target)+'% / '+formatTransitionAmount(target)+'%';
+  const incomplete=actual.unallocatedGrams>0||actual.unknownEntries>0;
+  if(target!==null&&pct!==null&&!incomplete){
+    const delta=formatTransitionAmount(pct-target);
+    if(delta!==0)targetLine+='｜新糧 '+(delta>0?'+':'')+delta+' 個百分點';
+    else targetLine+='｜比例達標';
+  }
+  if(specified?.totalGrams&&target!==null&&!incomplete){
+    const oldRemain=Math.max(0,specified.totalGrams*(100-target)/100-actual.oldGrams);
+    const newRemain=Math.max(0,specified.totalGrams*target/100-actual.newGrams);
+    targetLine+='<br>目標 '+formatTransitionAmount(specified.totalGrams)+'g｜還差 舊 '+formatTransitionAmount(oldRemain)+'g / 新 '+formatTransitionAmount(newRemain)+'g';
+  }
+  const extra=[actual.otherGrams>0?'其他乾糧 '+formatTransitionAmount(actual.otherGrams)+'g（未計入配比）':'',actual.unallocatedGrams>0?'未分品牌 '+formatTransitionAmount(actual.unallocatedGrams)+'g':'',actual.unknownEntries>0?'有乾糧未填重量':''].filter(Boolean).join('｜');
+  return '<div class="food-stats-widget"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><strong>換食比例'+(incomplete?'（已知重量）':'')+'</strong>'+btn+'</div><div style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px;"><span>'+oldLabel+' '+formatTransitionAmount(actual.oldGrams)+'g'+(total?'（'+formatTransitionAmount(100-pct)+'%）':'')+'</span><span>'+newLabel+' '+formatTransitionAmount(actual.newGrams)+'g'+(total?'（'+formatTransitionAmount(pct)+'%）':'')+'</span></div>'+(targetLine?'<div style="margin-top:4px;color:var(--ink-soft);">'+targetLine+'</div>':'')+(extra?'<div style="margin-top:4px;color:var(--ink-soft);">'+extra+'</div>':'')+'</div>';
+}
+function showFoodTransitionSettings(){
+  const date=todayStr(),brands=getDryTransitionBrands(),current=activeFoodTransition(date),setting=current?.enabled?current:getDefaultFoodTransition(brands);
+  const options=[...new Set([...brands,...(setting?[setting.oldBrand,setting.newBrand]:[])])];
+  const opts=selected=>'<option value="">請選擇</option>'+options.map(b=>'<option value="'+escapeHtml(b).replace(/"/g,'&quot;')+'" '+(b===selected?'selected':'')+'>'+escapeHtml(b)+'</option>').join('');
+  const overlay=document.createElement('div');
+  overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;';
+  const box=document.createElement('div');
+  box.style.cssText='background:var(--paper);border-radius:14px;padding:18px;max-width:420px;width:100%;max-height:82vh;overflow-y:auto;';
+  box.innerHTML='<h3 style="margin:0 0 12px;">換食比例</h3><p style="font-size:12px;color:var(--ink-soft);">從今天生效，每天以兩種乾糧的實際進食量計算。</p><label style="display:block;margin:12px 0;">舊糧<select id="transitionOld" style="display:block;width:100%;font-size:16px;">'+opts(setting?.oldBrand)+'</select></label><label style="display:block;margin:12px 0;">新糧<select id="transitionNew" style="display:block;width:100%;font-size:16px;">'+opts(setting?.newBrand)+'</select></label><label style="display:block;margin:12px 0;">新糧目標比例（%）<input id="transitionPct" type="number" min="0" max="100" step="0.1" placeholder="未設定" value="'+(setting?.newPct??'')+'" style="display:block;width:100%;font-size:16px;box-sizing:border-box;"></label><label style="display:block;margin:12px 0;">兩種乾糧每日目標（g，選填）<input id="transitionGrams" type="number" min="0.1" step="0.1" placeholder="未設定" value="'+(setting?.totalGrams??'')+'" style="display:block;width:100%;font-size:16px;box-sizing:border-box;"></label><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;"><button class="sync-btn" type="button" id="transitionCancel">取消</button><button class="sync-btn" type="button" id="transitionDisable">停止追蹤</button><button class="sync-btn" type="button" id="transitionSave">儲存</button></div>';
+  overlay.appendChild(box);document.body.appendChild(overlay);
+  const close=()=>overlay.remove();
+  overlay.addEventListener('click',e=>{if(e.target===overlay)close();});
+  box.querySelector('#transitionCancel').onclick=close;
+  box.querySelector('#transitionDisable').onclick=()=>{saveFoodTransition(date,{enabled:false});close();render();};
+  box.querySelector('#transitionSave').onclick=()=>{
+    const oldBrand=box.querySelector('#transitionOld').value,newBrand=box.querySelector('#transitionNew').value;
+    const p=box.querySelector('#transitionPct').value,g=box.querySelector('#transitionGrams').value;
+    const newPct=p===''?null:Number(p),totalGrams=g===''?null:Number(g);
+    if(!oldBrand||!newBrand||resolveFoodBrand('乾糧',oldBrand)===resolveFoodBrand('乾糧',newBrand)){alert('請選擇兩種不同的乾糧');return;}
+    if(newPct!==null&&(!Number.isFinite(newPct)||newPct<0||newPct>100)){alert('目標比例請輸入 0–100');return;}
+    if(totalGrams!==null&&(!Number.isFinite(totalGrams)||totalGrams<=0)){alert('目標重量需大於 0g');return;}
+    if(totalGrams!==null&&newPct===null){alert('設定目標重量前請先輸入新糧比例');return;}
+    saveFoodTransition(date,{enabled:true,oldBrand,newBrand,newPct,totalGrams});
+    close();render();
+  };
+}
 
 const DAILY_KCAL_TARGET_KEY = 'kleo-daily-kcal-target';
 function loadFoodBrandKcal(){
@@ -3092,6 +3223,7 @@ function render(){
     main.innerHTML = buildRemindersBanner() + `<div class="empty"><div class="glyph">🐾</div><p>還沒有記錄。點右下角的「+」開始記下 Kleo 今天的狀況。</p></div>`;
     return;
   }
+  const transitionState=loadFoodTransitions(), transitionDefault=getDefaultFoodTransition();
   const dates = allDates.slice(0, renderedDaysLimit);
   const hasMore = allDates.length > renderedDaysLimit;
   main.innerHTML = buildRemindersBanner() + `<details id="homeDayCurve" ${openDayCurve?'open':''}
@@ -3125,6 +3257,7 @@ function render(){
       </div>
       ${foodStatsHtml}
       ${dateStr===todayStr()?homePetbankQuickHtml(loadFeedingPlan()):''}
+      ${foodTransitionHtml(day,dateStr,transitionState,transitionDefault)}
       ${kcalProgressHtml}
       <div class="section">${rowsHtml}${plannedMealsHtml}${notesHtml}</div>
     </div>`;
@@ -3148,6 +3281,7 @@ function render(){
   main.querySelector('#homePetbankQuickRefill')?.addEventListener('click',()=>{
     handlePetbankRefill(loadFeedingPlan(),render,showFeedingPlanModal);
   });
+  main.querySelector('#foodTransitionSettingsBtn')?.addEventListener('click',showFoodTransitionSettings);
   main.querySelector('#homeLancetChangedBtn')?.addEventListener('click',recordLancetReplacement);
   main.querySelectorAll('.reminder-line').forEach(line=>{
     line.addEventListener('click', ()=>{
@@ -8623,6 +8757,7 @@ async function buildFullBackup(){
     entry.photos = filenamesByEntry[key];
   });
   zip.file('data.json', JSON.stringify(exportData, null, 2));
+  zip.file('food-transition.json', JSON.stringify(loadFoodTransitions()));
   zip.file('說明.txt', `Kleo 健康記錄完整備份\n產生時間：${new Date().toLocaleString('zh-TW')}\n共 ${photoEntries.length} 張照片，依序命名為 四位數流水號，存於 photos 資料夾。\ndata.json 為完整記錄，每筆記錄的 photos 欄位是對應的檔名陣列。\n\n還原方式：打開Kleo App → 匯入 → 選擇這個.zip檔案。`);
   const blob = await zip.generateAsync({type:'blob'});
   const url = URL.createObjectURL(blob);
@@ -8651,6 +8786,9 @@ async function restoreFromZipFile(file){
     }
     const jsonText = await dataFile.async('string');
     const incoming = JSON.parse(jsonText);
+    const transitionFile=zip.file('food-transition.json');
+    let importedTransition=null;
+    if(transitionFile){try{importedTransition=JSON.parse(await transitionFile.async('string'));}catch(e){console.warn('Invalid food transition backup',e);}}
 
     const photoFiles = {};
     const fileNames = Object.keys(zip.files).filter(n=>n.startsWith('photos/') && !zip.files[n].dir);
@@ -8673,6 +8811,7 @@ async function restoreFromZipFile(file){
 
     saveLocalHistorySnapshot('匯入前的備份');
     const {addedDays, addedEntries} = mergeImportedData(incoming);
+    mergeFoodTransitions(importedTransition);
     localStorage.removeItem(PHOTOS_CLEAN_FLAG); // imported entries haven't been checked yet
     await migrateEmbeddedPhotos();
     if(save()){
@@ -9015,6 +9154,8 @@ function showSaveLogModal(){
       if(l.visibility!=='visible') parts.push(`（分頁狀態:${l.visibility}）`);
       if(l.extra === 'private filling copy updated') parts.push('私人填表檔已更新');
       else if(l.extra === 'private-fill') parts.push('私人填表檔');
+      else if(l.extra === 'private photos updated') parts.push('私人照片已更新');
+      else if(l.extra === 'private photos') parts.push('私人照片');
       else if(l.extra === 'gpt-link mirror updated') parts.push('填表副本已更新');
       else if(l.extra === 'sync unchanged; cloud verified') parts.push('Google Drive 已確認（無變更）');
       else if(String(l.extra||'').startsWith('push confirmed')) parts.push('Google Drive 已儲存');
@@ -10324,6 +10465,7 @@ async function syncFromDriveOnLogin(){
             localStorage.setItem(FEEDING_PLAN_UPDATED_KEY, String(remotePlanTs));
           }
         }
+        mergeFoodTransitions(remoteEnvelope.foodTransitions);
         mergePetbankState(remoteEnvelope.petbankState,false);
         mergeWetBowl(remoteEnvelope.wetBowl,false);
         applyRemoteSop(remoteEnvelope);
@@ -10384,6 +10526,7 @@ async function syncFromDriveOnLogin(){
           localStorage.setItem(FEEDING_PLAN_KEY, JSON.stringify(remoteEnvelope.feedingPlan));
           localStorage.setItem(FEEDING_PLAN_UPDATED_KEY, String(remoteEnvelope.feedingPlanUpdatedAt || remoteLastModified));
         }
+        mergeFoodTransitions(remoteEnvelope.foodTransitions);
         mergePetbankState(remoteEnvelope.petbankState,true);
         mergeWetBowl(remoteEnvelope.wetBowl,true);
         applyRemoteSop(remoteEnvelope,true);
@@ -10557,6 +10700,7 @@ async function finishPrivateFill(mainStatus,sourceFile,makePayload){
     await refreshPrivateFill(sourceFile,makePayload());
     logSaveActivity(true,undefined,'private filling copy updated');
     updateAuthUI(true,mainStatus+' · 私人填表檔已更新');
+    queuePrivatePhotoSync();
   }catch(e){
     logSaveActivity(false,'私人填表檔：'+(e.message||'更新未成功'),'private-fill');
     if(e.requiresDriveAuth){
@@ -10574,6 +10718,192 @@ document.getElementById('privateFillMenuItem').addEventListener('click',()=>{
   }
   prompt('私人填表檔連結（不含照片；僅已授權的帳號可讀）','https://drive.google.com/file/d/'+id+'/view');
 });
+
+
+// ---- Private photo mirror: separate from the complete backup and private fill ----
+const PRIVATE_PHOTO_SCHEMA='kleo-private-photos-v1';
+const PRIVATE_PHOTO_NAME='Kleo Diary Photos';
+const PRIVATE_PHOTO_ACCOUNTS=new Set(['kleotigermiao@gmail.com','szu047@gmail.com']);
+const PRIVATE_PHOTO_FIELDS='id,name,mimeType,ownedByMe,shared,parents,appProperties,sha256Checksum';
+let privatePhotoBusy=false;
+const PRIVATE_PHOTO_AUTO_KEY='kleo-private-photo-auto-manifest-v1';
+let privatePhotoTimer=null;
+function queuePrivatePhotoSync(){
+  // Only after initial, explicitly initiated photo setup on this device.
+  // Normal cloud/Sheets-data sync has already completed; this never blocks it.
+  try{if(!localStorage.getItem(PRIVATE_PHOTO_AUTO_KEY))return;}catch(e){return;}
+  clearTimeout(privatePhotoTimer);
+  privatePhotoTimer=setTimeout(function run(){
+    privatePhotoTimer=null;
+    if(isSyncing||privatePhotoBusy||!gAccessToken||document.visibilityState!=='visible')return;
+    syncPrivatePhotos(true).catch(()=>{});
+  },1200);
+}
+function privatePhotoFolderOkay(f){
+  if(!f || !/^[A-Za-z0-9_-]+$/.test(f.id||'') || f.name!==PRIVATE_PHOTO_NAME ||
+    f.mimeType!=='application/vnd.google-apps.folder' || f.ownedByMe!==true ||
+    f.appProperties?.purpose!==PRIVATE_PHOTO_SCHEMA)
+    throw new Error('無法確認私人照片資料夾，未上傳照片');
+}
+async function privatePhotoAcl(f){
+  const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(f.id)+
+    '/permissions?includePermissionsForView=published&pageSize=100&fields='+
+    encodeURIComponent('nextPageToken,permissions(type,role,emailAddress,view,pendingOwner,deleted)');
+  const r=await driveApiFetch(url,{cache:'no-store'});
+  if(!r.ok) throw new Error('無法確認照片權限（HTTP '+r.status+'）');
+  const j=await r.json();
+  if(j.nextPageToken || !Array.isArray(j.permissions)) throw new Error('無法確認完整照片權限');
+  const active=j.permissions.filter(p=>p?.deleted!==true);
+  if(active.filter(p=>p.type==='user'&&p.role==='owner').length!==1 ||
+    active.some(p=>p.type!=='user'||p.view||p.pendingOwner===true||
+      !PRIVATE_PHOTO_ACCOUNTS.has(String(p.emailAddress||'').toLowerCase())||
+      !['owner','reader','commenter','writer'].includes(p.role)) ||
+    (f.shared===true&&active.length<2)) throw new Error('照片資料夾或檔案權限不在指定私人帳號範圍，未上傳');
+  return active;
+}
+async function privatePhotoList(q){
+  const result=[];
+  let page='';
+  do{
+    const url='https://www.googleapis.com/drive/v3/files?spaces=drive&pageSize=1000&q='+
+      encodeURIComponent(q)+'&fields='+encodeURIComponent('nextPageToken,incompleteSearch,files('+PRIVATE_PHOTO_FIELDS+')')+
+      (page?'&pageToken='+encodeURIComponent(page):'');
+    const r=await driveApiFetch(url,{cache:'no-store'});
+    if(!r.ok) throw new Error('無法讀取私人照片（HTTP '+r.status+'）');
+    const j=await r.json();
+    if(j.incompleteSearch || !Array.isArray(j.files)) throw new Error('私人照片清單不完整');
+    result.push(...j.files);
+    page=j.nextPageToken||'';
+  }while(page);
+  return result;
+}
+async function privatePhotoFolder(create=false){
+  const q="trashed=false and 'root' in parents and name='"+PRIVATE_PHOTO_NAME+"' and appProperties has {key='purpose' and value='"+PRIVATE_PHOTO_SCHEMA+"'}";
+  const files=await privatePhotoList(q);
+  if(files.length>1) throw new Error('找到多個私人照片資料夾，未上傳');
+  let f=files[0];
+  if(!f && create){
+    const r=await driveApiFetch('https://www.googleapis.com/drive/v3/files?fields='+encodeURIComponent(PRIVATE_PHOTO_FIELDS),{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:PRIVATE_PHOTO_NAME,mimeType:'application/vnd.google-apps.folder',parents:['root'],appProperties:{purpose:PRIVATE_PHOTO_SCHEMA}})
+    });
+    if(!r.ok) throw new Error('建立私人照片資料夾失敗（HTTP '+r.status+'）');
+    f=await r.json();
+  }
+  if(!f)return null;
+  privatePhotoFolderOkay(f);
+  await privatePhotoAcl(f);
+  return f;
+}
+function privatePhotoSnapshot(){
+  const entries=[];
+  for(const [date,day] of Object.entries(data)){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!day) continue;
+    for(const cat of PHOTO_CATS){
+      for(const e of day[cat]||[]){
+        for(const v of getEntryPhotoValues(e)){
+          const image=isPhotoRef(v)?photoCache.get(v):v;
+          if(!image) throw new Error('部分照片尚未讀取，請確認日記照片已載入');
+          const time=/^\d{1,2}:\d{2}$/.test(e.time||'')?e.time.padStart(5,'0').replace(':',''):'unknown';
+          entries.push({date,cat,time,image,ref:v});
+        }
+      }
+    }
+  }
+  return entries;
+}
+async function privatePhotoIdentity(e){
+  const match=typeof e.image==='string'&&e.image.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+  if(!match)throw new Error('不支援的照片格式，未上傳該照片');
+  const bytes=Uint8Array.from(atob(match[2]),c=>c.charCodeAt(0));
+  if(!bytes.length)throw new Error('照片內容空白');
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+  const ext=match[1]==='image/jpeg'?'jpg':match[1].split('/')[1];
+  return {name:e.date+'_'+e.cat+'_'+e.time+'_'+hash+'.'+ext,mime:match[1],hash,bytes};
+}
+function privatePhotoVerify(f,p,folder){
+  if(!f || !/^[A-Za-z0-9_-]+$/.test(f.id||'') || f.name!==p.name || f.mimeType!==p.mime ||
+    f.ownedByMe!==true||f.parents?.length!==1||f.parents[0]!==folder.id ||
+    f.appProperties?.purpose!==PRIVATE_PHOTO_SCHEMA||f.appProperties?.sha256!==p.hash||
+    f.sha256Checksum!==p.hash)throw new Error('私人照片內容或位置不符，未覆蓋任何檔案');
+}
+async function privatePhotoUpload(folder,p){
+  // Recheck destination immediately before writing bytes. No permissions are ever created here.
+  await privatePhotoAcl(folder);
+  const boundary='kleo_'+crypto.randomUUID();
+  const metadata={name:p.name,mimeType:p.mime,parents:[folder.id],
+    appProperties:{purpose:PRIVATE_PHOTO_SCHEMA,sha256:p.hash}};
+  const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
+    JSON.stringify(metadata),'\r\n--'+boundary+'\r\nContent-Type: '+p.mime+'\r\n\r\n',p.bytes,'\r\n--'+boundary+'--\r\n']);
+  const r=await driveApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields='+encodeURIComponent(PRIVATE_PHOTO_FIELDS),{
+    method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body
+  },DRIVE_MEDIA_TIMEOUT_MS);
+  if(!r.ok)throw new Error('上傳私人照片失敗（HTTP '+r.status+'）');
+  const f=await r.json();
+  privatePhotoVerify(f,p,folder);
+  await privatePhotoAcl(f);
+  return f;
+}
+async function syncPrivatePhotos(automatic=false){
+  if(privatePhotoBusy)return;
+  if(isSyncing){if(!automatic)alert('請等日記同步完成後，再同步照片。');return;}
+  if(!gAccessToken){if(!automatic)alert('請先按日記的同步，完成 Google 授權，再同步照片。');return;}
+  privatePhotoBusy=true;
+  const btn=document.getElementById('privatePhotoSyncMenuItem');
+  btn.disabled=true;
+  btn.textContent='照片同步中…';
+  let count=0,skipped=0;
+  try{
+    await loadPromise;
+    const entries=privatePhotoSnapshot();
+    const manifest=await fingerprintSyncSnapshot(entries.map(e=>[e.date,e.cat,e.time,e.ref]));
+    if(automatic && manifest && localStorage.getItem(PRIVATE_PHOTO_AUTO_KEY)===manifest)return;
+    const folder=await privatePhotoFolder(!automatic);
+    if(!folder)throw new Error('照片資料夾不存在，請重新執行同步私人照片');
+    const files=await privatePhotoList("trashed=false and '"+folder.id+"' in parents");
+    const byName=new Map();
+    for(const f of files){
+      if(byName.has(f.name))throw new Error('私人照片有重複檔名，請先確認資料夾');
+      byName.set(f.name,f);
+      if(f.appProperties?.purpose===PRIVATE_PHOTO_SCHEMA)await privatePhotoAcl(f);
+    }
+    const seen=new Set();
+    for(const e of entries){
+      if(isSyncing)throw new Error('日記正在同步，照片已上傳部分保留，稍後可繼續');
+      const p=await privatePhotoIdentity(e);
+      if(seen.has(p.name))continue;
+      seen.add(p.name);
+      if(byName.has(p.name)){
+        privatePhotoVerify(byName.get(p.name),p,folder);
+        skipped++;
+      }else{
+        const f=await privatePhotoUpload(folder,p);
+        byName.set(p.name,f);
+        count++;
+      }
+      btn.textContent='照片同步中 '+(count+skipped)+'/'+entries.length;
+    }
+    if(manifest){try{localStorage.setItem(PRIVATE_PHOTO_AUTO_KEY,manifest);}catch(e){}}
+    logSaveActivity(true,'','private photos updated');
+    if(!automatic)alert('私人照片同步完成：新增 '+count+' 張，已存在 '+skipped+' 張。');
+  }catch(e){
+    logSaveActivity(false,e.message,'private photos');
+    if(!automatic)alert('私人照片同步未完成：'+e.message+'。已成功的照片保留，下次可繼續。');
+  }finally{
+    privatePhotoBusy=false;btn.disabled=false;btn.textContent='同步私人照片';
+  }
+}
+async function showPrivatePhotoFolder(){
+  if(privatePhotoBusy||isSyncing){alert('請等同步完成。');return;}
+  if(!gAccessToken){alert('請先同步日記取得 Google 授權。');return;}
+  try{
+    const f=await privatePhotoFolder(false);
+    if(!f){alert('請先同步私人照片。');return;}
+    prompt('私人照片資料夾（如需其他指定帳號讀取，請在 Drive 只分享給 szu047@gmail.com，保持一般存取權為「受限制」）','https://drive.google.com/drive/folders/'+f.id);
+  }catch(e){alert(e.message);}
+}
+document.getElementById('privatePhotoSyncMenuItem').addEventListener('click',()=>syncPrivatePhotos(false));
+document.getElementById('privatePhotoFolderMenuItem').addEventListener('click',showPrivatePhotoFolder);
 
 function collectDayLockStates(sourceDiary){
   const out = {};
@@ -10631,7 +10961,7 @@ function buildSyncEnvelope(includePhotos=true){
   //   (tag groups like insulin dose/site/needle and food types/brands are
   //   the exception — they're covered generically via tagStorage/
   //   collectSyncableTagStorage, no per-tag-group wiring needed)
-  return { _meta: { lastModified }, diary: hydratedDiary, supplies, calEvents, dailyKcalTarget: loadDailyKcalTarget(), dailyTreatsCount: loadDailyTreatsCount(), foodBrandKcal: loadFoodBrandKcal(), feedingPlan: loadFeedingPlan(), petbankState: loadPetbankState(), wetBowl: loadWetBowl(), feedingPlanUpdatedAt: parseInt(localStorage.getItem(FEEDING_PLAN_UPDATED_KEY)||'0'), hydrationSettings: loadHydrationSettings(), careRoutine: loadCareRoutine(), careSop: loadSopItems(), careSopUpdatedAt: Number(localStorage.getItem(SOP_UPDATED_KEY)||0), lockStates: collectDayLockStates(hydratedDiary), todos, tagStorage: collectSyncableTagStorage(), foodAliases: loadFoodAliases() };
+  return { _meta: { lastModified }, diary: hydratedDiary, supplies, calEvents, dailyKcalTarget: loadDailyKcalTarget(), dailyTreatsCount: loadDailyTreatsCount(), foodBrandKcal: loadFoodBrandKcal(), feedingPlan: loadFeedingPlan(), petbankState: loadPetbankState(), wetBowl: loadWetBowl(), feedingPlanUpdatedAt: parseInt(localStorage.getItem(FEEDING_PLAN_UPDATED_KEY)||'0'), hydrationSettings: loadHydrationSettings(), careRoutine: loadCareRoutine(), careSop: loadSopItems(), careSopUpdatedAt: Number(localStorage.getItem(SOP_UPDATED_KEY)||0), lockStates: collectDayLockStates(hydratedDiary), todos, tagStorage: collectSyncableTagStorage(), foodAliases: loadFoodAliases(), foodTransitions: loadFoodTransitions() };
 }
 function pushToDrive(immediate, known){
   if(!gAccessToken || !driveFileId){
