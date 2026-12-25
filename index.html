@@ -1335,10 +1335,22 @@ async function load(){
   }
 }
 const SAVE_LOG_KEY = 'kleo-save-log-v1';
+function diagnosticSaveEntry(l){
+  if(!l || typeof l !== 'object') return false;
+  if(!l.success) return true;
+  const extra = String(l.extra||'');
+  return extra === 'private filling copy updated' ||
+    extra === 'gpt-link mirror updated' ||
+    extra === 'sync unchanged; cloud verified' ||
+    extra.startsWith('push confirmed');
+}
 function logSaveActivity(success, errorMsg, extra){
   try{
+    // Routine successful local saves are not diagnostic events.
+    if(!diagnosticSaveEntry({success,extra})) return;
     const raw = localStorage.getItem(SAVE_LOG_KEY);
-    const log = raw ? JSON.parse(raw) : [];
+    const previous = raw ? JSON.parse(raw) : [];
+    const log = Array.isArray(previous) ? previous.filter(diagnosticSaveEntry) : [];
     log.push({
       time: new Date().toISOString(),
       success,
@@ -8983,7 +8995,8 @@ function showSaveLogModal(){
   let log = [];
   try{
     const raw = localStorage.getItem(SAVE_LOG_KEY);
-    log = raw ? JSON.parse(raw) : [];
+    const previous = raw ? JSON.parse(raw) : [];
+    log = Array.isArray(previous) ? previous.filter(diagnosticSaveEntry) : [];
   }catch(e){}
   const overlay = document.createElement('div');
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.4);z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;';
@@ -9000,11 +9013,16 @@ function showSaveLogModal(){
       const parts = [`${t}　${status}`];
       if(!l.online) parts.push('（當時離線）');
       if(l.visibility!=='visible') parts.push(`（分頁狀態:${l.visibility}）`);
-      if(l.extra === 'gpt-link mirror updated') parts.push('填表副本已更新');
+      if(l.extra === 'private filling copy updated') parts.push('私人填表檔已更新');
+      else if(l.extra === 'private-fill') parts.push('私人填表檔');
+      else if(l.extra === 'gpt-link mirror updated') parts.push('填表副本已更新');
+      else if(l.extra === 'sync unchanged; cloud verified') parts.push('Google Drive 已確認（無變更）');
       else if(String(l.extra||'').startsWith('push confirmed')) parts.push('Google Drive 已儲存');
       else if(l.extra === 'gpt-link') parts.push('填表副本');
       else if(l.extra === 'sync-auth') parts.push('Google 授權');
-      else if(l.success) parts.push('本機已儲存');
+      else if(l.extra === 'push' || l.extra === 'push-precondition') parts.push('Google Drive 上傳');
+      else if(String(l.extra||'').startsWith('pull-')) parts.push('Google Drive 讀取');
+      else if(!l.success) parts.push('本機儲存');
       if(l.error) parts.push(`錯誤: ${l.error}`);
       return parts.join(' ');
     });
@@ -9017,7 +9035,7 @@ function showSaveLogModal(){
   }
   box.innerHTML = `
     <h3 style="margin:0 0 4px;font-family:'Archivo Narrow',sans-serif;font-size:16px;color:var(--ink);">診斷紀錄</h3>
-    <p style="font-size:11.5px;color:var(--ink-soft);margin:0 0 12px;">如果常常覺得「有記錄但沒存到」，這裡會記下每次儲存的結果，遇到問題時複製起來回報就好。</p>
+    <p style="font-size:11.5px;color:var(--ink-soft);margin:0 0 12px;">保留雲端同步結果及本機儲存失敗；成功的本機儲存不列入。</p>
     ${bodyHtml}
     <button type="button" class="modal-close-btn">關閉</button>
   `;
