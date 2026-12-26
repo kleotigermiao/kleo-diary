@@ -896,8 +896,8 @@ textarea{resize:vertical; min-height:64px;}
           <button type="button" class="more-menu-item" id="refreshBtn">重新整理</button>
           <button type="button" class="more-menu-item" id="viewLogMenuItem">查看診斷紀錄</button>
           <button type="button" class="more-menu-item" id="privateFillMenuItem">AI連結</button>
-          <button type="button" class="more-menu-item" id="privatePhotoSyncMenuItem">同步私人照片</button>
-          <button type="button" class="more-menu-item" id="privatePhotoFolderMenuItem">私人照片資料夾</button>
+          <button type="button" class="more-menu-item" id="privatePhotoSyncMenuItem">同步照片</button>
+          <button type="button" class="more-menu-item" id="privatePhotoFolderMenuItem">照片資料夾</button>
           <button type="button" class="more-menu-item" id="checkStorageMenuItem">檢查目前用量</button>
           <button type="button" class="more-menu-item" id="backupBtn">完整備份</button>
           <button type="button" class="more-menu-item" id="importBtn">匯入（從完整備份／從CSV）</button>
@@ -9164,8 +9164,8 @@ function showSaveLogModal(){
       if(l.visibility!=='visible') parts.push(`（分頁狀態:${l.visibility}）`);
       if(l.extra === 'private filling copy updated') parts.push('AI連結已更新');
       else if(l.extra === 'private-fill') parts.push('AI連結');
-      else if(l.extra === 'private photos updated') parts.push('私人照片已更新');
-      else if(l.extra === 'private photos') parts.push('私人照片');
+      else if(l.extra === 'private photos updated') parts.push('照片已更新');
+      else if(l.extra === 'private photos') parts.push('照片');
       else if(l.extra === 'gpt-link mirror updated') parts.push('填表副本已更新');
       else if(l.extra === 'sync unchanged; cloud verified') parts.push('Google Drive 已確認（無變更）');
       else if(String(l.extra||'').startsWith('push confirmed')) parts.push('Google Drive 已儲存');
@@ -10753,7 +10753,7 @@ function privatePhotoFolderOkay(f){
   if(!f || !/^[A-Za-z0-9_-]+$/.test(f.id||'') || f.name!==PRIVATE_PHOTO_NAME ||
     f.mimeType!=='application/vnd.google-apps.folder' || f.ownedByMe!==true ||
     f.appProperties?.purpose!==PRIVATE_PHOTO_SCHEMA)
-    throw new Error('無法確認私人照片資料夾，未上傳照片');
+    throw new Error('無法確認照片資料夾，未上傳照片');
 }
 async function privatePhotoAcl(f){
   const url='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(f.id)+
@@ -10779,9 +10779,9 @@ async function privatePhotoList(q){
       encodeURIComponent(q)+'&fields='+encodeURIComponent('nextPageToken,incompleteSearch,files('+PRIVATE_PHOTO_FIELDS+')')+
       (page?'&pageToken='+encodeURIComponent(page):'');
     const r=await driveApiFetch(url,{cache:'no-store'});
-    if(!r.ok) throw new Error('無法讀取私人照片（HTTP '+r.status+'）');
+    if(!r.ok) throw new Error('無法讀取照片（HTTP '+r.status+'）');
     const j=await r.json();
-    if(j.incompleteSearch || !Array.isArray(j.files)) throw new Error('私人照片清單不完整');
+    if(j.incompleteSearch || !Array.isArray(j.files)) throw new Error('照片清單不完整');
     result.push(...j.files);
     page=j.nextPageToken||'';
   }while(page);
@@ -10790,14 +10790,14 @@ async function privatePhotoList(q){
 async function privatePhotoFolder(create=false){
   const q="trashed=false and 'root' in parents and name='"+PRIVATE_PHOTO_NAME+"' and appProperties has {key='purpose' and value='"+PRIVATE_PHOTO_SCHEMA+"'}";
   const files=await privatePhotoList(q);
-  if(files.length>1) throw new Error('找到多個私人照片資料夾，未上傳');
+  if(files.length>1) throw new Error('找到多個照片資料夾，未上傳');
   let f=files[0];
   if(!f && create){
     const r=await driveApiFetch('https://www.googleapis.com/drive/v3/files?fields='+encodeURIComponent(PRIVATE_PHOTO_FIELDS),{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({name:PRIVATE_PHOTO_NAME,mimeType:'application/vnd.google-apps.folder',parents:['root'],appProperties:{purpose:PRIVATE_PHOTO_SCHEMA}})
     });
-    if(!r.ok) throw new Error('建立私人照片資料夾失敗（HTTP '+r.status+'）');
+    if(!r.ok) throw new Error('建立照片資料夾失敗（HTTP '+r.status+'）');
     f=await r.json();
   }
   if(!f)return null;
@@ -10835,7 +10835,7 @@ function privatePhotoVerify(f,p,folder){
   if(!f || !/^[A-Za-z0-9_-]+$/.test(f.id||'') || f.name!==p.name || f.mimeType!==p.mime ||
     f.ownedByMe!==true||f.parents?.length!==1||f.parents[0]!==folder.id ||
     f.appProperties?.purpose!==PRIVATE_PHOTO_SCHEMA||f.appProperties?.sha256!==p.hash||
-    f.sha256Checksum!==p.hash)throw new Error('私人照片內容或位置不符，未覆蓋任何檔案');
+    f.sha256Checksum!==p.hash)throw new Error('照片內容或位置不符，未覆蓋任何檔案');
 }
 async function privatePhotoUpload(folder,p){
   // Recheck destination immediately before writing bytes. No permissions are ever created here.
@@ -10848,7 +10848,7 @@ async function privatePhotoUpload(folder,p){
   const r=await driveApiFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields='+encodeURIComponent(PRIVATE_PHOTO_FIELDS),{
     method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body
   },DRIVE_MEDIA_TIMEOUT_MS);
-  if(!r.ok)throw new Error('上傳私人照片失敗（HTTP '+r.status+'）');
+  if(!r.ok)throw new Error('上傳照片失敗（HTTP '+r.status+'）');
   const f=await r.json();
   privatePhotoVerify(f,p,folder);
   await privatePhotoAcl(f);
@@ -10869,11 +10869,11 @@ async function syncPrivatePhotos(automatic=false){
     const manifest=await fingerprintSyncSnapshot(entries.map(e=>[e.date,e.cat,e.time,e.ref]));
     if(automatic && manifest && localStorage.getItem(PRIVATE_PHOTO_AUTO_KEY)===manifest)return;
     const folder=await privatePhotoFolder(!automatic);
-    if(!folder)throw new Error('照片資料夾不存在，請重新執行同步私人照片');
+    if(!folder)throw new Error('照片資料夾不存在，請重新執行同步照片');
     const files=await privatePhotoList("trashed=false and '"+folder.id+"' in parents");
     const byName=new Map();
     for(const f of files){
-      if(byName.has(f.name))throw new Error('私人照片有重複檔名，請先確認資料夾');
+      if(byName.has(f.name))throw new Error('照片有重複檔名，請先確認資料夾');
       byName.set(f.name,f);
       if(f.appProperties?.purpose===PRIVATE_PHOTO_SCHEMA)await privatePhotoAcl(f);
     }
@@ -10895,12 +10895,12 @@ async function syncPrivatePhotos(automatic=false){
     }
     if(manifest){try{localStorage.setItem(PRIVATE_PHOTO_AUTO_KEY,manifest);}catch(e){}}
     logSaveActivity(true,'','private photos updated');
-    if(!automatic)alert('私人照片同步完成：新增 '+count+' 張，已存在 '+skipped+' 張。');
+    if(!automatic)alert('照片同步完成：新增 '+count+' 張，已存在 '+skipped+' 張。');
   }catch(e){
     logSaveActivity(false,e.message,'private photos');
-    if(!automatic)alert('私人照片同步未完成：'+e.message+'。已成功的照片保留，下次可繼續。');
+    if(!automatic)alert('照片同步未完成：'+e.message+'。已成功的照片保留，下次可繼續。');
   }finally{
-    privatePhotoBusy=false;btn.disabled=false;btn.textContent='同步私人照片';
+    privatePhotoBusy=false;btn.disabled=false;btn.textContent='同步照片';
   }
 }
 async function showPrivatePhotoFolder(){
@@ -10908,8 +10908,8 @@ async function showPrivatePhotoFolder(){
   if(!gAccessToken){alert('請先同步日記取得 Google 授權。');return;}
   try{
     const f=await privatePhotoFolder(false);
-    if(!f){alert('請先同步私人照片。');return;}
-    prompt('私人照片資料夾（如需其他指定帳號讀取，請在 Drive 只分享給 szu047@gmail.com，保持一般存取權為「受限制」）','https://drive.google.com/drive/folders/'+f.id);
+    if(!f){alert('請先同步照片。');return;}
+    prompt('照片資料夾（如需其他指定帳號讀取，請在 Drive 只分享給 szu047@gmail.com，保持一般存取權為「受限制」）','https://drive.google.com/drive/folders/'+f.id);
   }catch(e){alert(e.message);}
 }
 document.getElementById('privatePhotoSyncMenuItem').addEventListener('click',()=>syncPrivatePhotos(false));
