@@ -6882,10 +6882,12 @@ const KLEO_CARB_FOODS = [
   {label:'Tiki Hanalei Luau Salmon', patterns:['hanalei','salmon'], dmb:5.00, moisture:80},
   {label:'Tiki Hawaiian Grill Ahi Tuna', patterns:['ahi tuna'], dmb:7.73, moisture:78},
   {label:'BLUE Wilderness Salmon', patterns:['blue','salmon'], dmb:6.82, moisture:78},
-  {label:'YA LID Zero Mature', patterns:['ya lid zero'], dmb:4.44, moisture:10}
+  {label:'YA LID Zero Mature', patterns:['ya lid zero'], dmb:4.44, moisture:10},
+  {label:'Royal Canin Feline Gastrointestinal Dry', patterns:['royal canin','feline gastrointestinal dry'], dmb:30.6, moisture:7.5},
+  {label:"Hill's i/d Chicken Pâté", patterns:["hill's",'i/d','chicken pate'], dmb:29.3, moisture:75}
 ];
 function kleoCarbMatch(brand){
-  const b=String(brand||'').toLowerCase();
+  const b=String(brand||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/’/g,"'");
   return KLEO_CARB_FOODS.find(f=>f.patterns.every(p=>b.includes(p))) || null;
 }
 function buildCarbGlucoseInsulinChart(dates){
@@ -6914,7 +6916,15 @@ function buildCarbGlucoseInsulinChart(dates){
   const x=t=>L+(t-lo)/span*plotW;
   const maxBG=Math.max(20,...bg.map(e=>e.v));
   const yBG=v=>T+topH-(v/maxBG)*topH;
-  const maxCarb=Math.max(.1,...food.map(e=>e.carb));
+  // Combine separately weighed portions at the same timestamp into one carb bar.
+  const foodByTime=new Map();
+  food.forEach(e=>{
+    let group=foodByTime.get(e.t);
+    if(!group){group={t:e.t,carb:0,date:e.date,time:e.time,parts:[]};foodByTime.set(e.t,group);}
+    group.carb+=e.carb;group.parts.push(e.label+' '+e.grams+'g');
+  });
+  const foodBars=[...foodByTime.values()];
+  const maxCarb=Math.max(.1,...foodBars.map(e=>e.carb));
   const yCarb=v=>lowerTop+lowerH-v/maxCarb*lowerH;
   const esc=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   let svg=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;min-width:600px;font-family:Arial,sans-serif" role="img" aria-label="碳水攝取、AlphaTrak 血糖與胰島素時間對照">`;
@@ -6932,12 +6942,12 @@ function buildCarbGlucoseInsulinChart(dates){
   let path='';bg.forEach((e,i)=>{path+=(i===0||e.t-bg[i-1].t>18*3600000?'M':'L')+x(e.t).toFixed(2)+' '+yBG(e.v).toFixed(2)+' ';});
   svg+=`<path d="${path}" fill="none" stroke="#3176a5" stroke-width="2"/>`;
   bg.forEach(e=>svg+=`<circle cx="${x(e.t)}" cy="${yBG(e.v)}" r="4" fill="#3176a5"><title>${esc(e.date+' '+e.time+' AT3 '+e.v+' mmol/L')}</title></circle>`);
-  food.forEach(e=>{const xx=x(e.t),yy=yCarb(e.carb);svg+=`<rect x="${xx-4}" y="${yy}" width="8" height="${lowerTop+lowerH-yy}" fill="#3f996c" opacity=".8"><title>${esc(e.date+' '+e.time+' '+e.label+' '+e.grams+'g，估算碳水 '+e.carb.toFixed(3)+'g')}</title></rect>`;});
+  foodBars.forEach(e=>{const xx=x(e.t),yy=yCarb(e.carb);svg+=`<rect x="${xx-4}" y="${yy}" width="8" height="${lowerTop+lowerH-yy}" fill="#3f996c" opacity=".8"><title>${esc(e.date+' '+e.time+' '+e.parts.join('／')+'，估算碳水 '+e.carb.toFixed(3)+'g')}</title></rect>`;});
   shots.forEach(e=>{const xx=x(e.t);svg+=`<line x1="${xx}" x2="${xx}" y1="${T}" y2="${lowerTop+lowerH}" stroke="#c45446" stroke-dasharray="5,4" stroke-width="1.5"><title>${esc(e.date+' '+e.time+' 胰島素 '+e.dose)}</title></line><circle cx="${xx}" cy="${T+6}" r="5" fill="#c45446"><title>${esc(e.date+' '+e.time+' 胰島素 '+e.dose)}</title></circle>`;});
   svg+='</svg>';
   const total=food.reduce((a,e)=>a+e.carb,0);
   const unknown=missing.size?`<div style="font-size:12px;margin-top:7px;color:#9a5a2e">未計入：${esc([...missing].join('、'))}（缺碳水資料或無法確定分配量）</div>`:'';
-  return `<div style="overflow-x:auto">${svg}</div><div style="font-size:12px;color:var(--ink-soft);line-height:1.7">藍線：AT3 血糖｜綠柱：每次估算碳水｜紅虛線：胰島素（移至標記可看時間與劑量）。已知食品估算碳水合計 ${total.toFixed(2)}g。DMB 使用你提供的數值，水分依標示上限估算；YA 以 10% 水分估算。未涵蓋食品不當作 0g。</div>${unknown}`;
+  return `<div style="overflow-x:auto">${svg}</div><div style="font-size:12px;color:var(--ink-soft);line-height:1.7">藍線：AT3 血糖｜綠柱：每次估算碳水｜紅虛線：胰島素（移至標記可看時間與劑量）。已知食品估算碳水合計 ${total.toFixed(2)}g。DMB 使用已記錄的數值；水分依標示或估計值計算（Hill’s i/d 以約 75% 估算）。未涵蓋食品不當作 0g。</div>${unknown}`;
 }
 
 
