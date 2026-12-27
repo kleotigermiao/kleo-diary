@@ -2336,6 +2336,7 @@ function saveFeedingPlan(plan){
 const PETBANK_STATE_KEY='kleo-petbank-rotor-v1';
 const PETBANK_DEFAULT_MEAL_SLOTS=3;
 const PETBANK_REFILL_DEFAULT=6;
+const PETBANK_REFILL_SLOTS=14;
 function petbankMealSlots(ev){
   const n=Number(ev?.feederSlots);
   return Number.isInteger(n)&&n>=1&&n<=15?n:PETBANK_DEFAULT_MEAL_SLOTS;
@@ -2417,7 +2418,7 @@ function fillPetbankToCapacity(plan,observedPosition){
   const position=observedPosition??petbankStatus(plan)?.position;
   if(!meals.length||!Number.isInteger(position)||position<1||position>16)return false;
   try{
-    savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:15,refillAt:petbankRefillThreshold(state),lastCheck:null,planKey:petbankPlanKey(meals)});
+    savePetbankState({anchorAt:new Date().toISOString(),anchorSlot:position,filledSlots:PETBANK_REFILL_SLOTS,refillAt:petbankRefillThreshold(state),lastCheck:null,planKey:petbankPlanKey(meals)});
     return true;
   }catch(e){
     alert('補滿記錄沒有存成功，請確認裝置儲存空間後再試一次。');
@@ -2425,7 +2426,7 @@ function fillPetbankToCapacity(plan,observedPosition){
   }
 }
 function handlePetbankRefill(plan,onDone,onNoSchedule){
-  const done=()=>{onDone();showSavedToast('✓ 已記錄補滿 15 格');};
+  const done=()=>{onDone();showSavedToast(`✓ 已記錄補滿 ${PETBANK_REFILL_SLOTS} 格`);};
   if(petbankStatus(plan)){
     if(fillPetbankToCapacity(plan))done();
     return;
@@ -2440,7 +2441,7 @@ function handlePetbankRefill(plan,onDone,onNoSchedule){
   overlay.id='petbankRefillPrompt';
   overlay.style.cssText='position:fixed;inset:0;z-index:280;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:18px;';
   overlay.innerHTML=`<form role="dialog" aria-modal="true" aria-labelledby="petbankRefillTitle" style="width:100%;max-width:340px;box-sizing:border-box;background:var(--paper);color:var(--ink);border-radius:12px;padding:16px;">
-    <h3 id="petbankRefillTitle" style="margin:0 0 8px;">補滿 15 格</h3>
+    <h3 id="petbankRefillTitle" style="margin:0 0 8px;">補滿 ${PETBANK_REFILL_SLOTS} 格</h3>
     <label for="petbankRefillPosition" style="margin:0 0 6px;">轉盤現在實際在第幾格？（1–16）</label>
     <input id="petbankRefillPosition" type="number" inputmode="numeric" min="1" max="16" step="1" required style="width:100%;box-sizing:border-box;">
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
@@ -2474,7 +2475,7 @@ function homePetbankQuickHtml(plan){
     <span>🐟 現在第 ${current?.position??'—'} 格</span><span aria-hidden="true"></span>
     <span>剩 ${current?.remaining??'—'} 格</span><span aria-hidden="true"></span>
     <span${next?` title="${escapeHtml(next.toLocaleString('zh-TW'))}"`:''}>下次 ${nextTime}</span><span aria-hidden="true"></span>
-    <button id="homePetbankQuickRefill" type="button">補滿 15 格</button>
+    <button id="homePetbankQuickRefill" type="button">補滿 ${PETBANK_REFILL_SLOTS} 格</button>
   </div>`;
 }
 
@@ -9361,7 +9362,7 @@ function showFeedingPlanModal(){
       const unsavedSchedule=planKey!==petbankPlanKey(petbankMeals(loadFeedingPlan()));
       const needsCalibration=petbankNeedsCalibration(state,meals);
       const slot=needsCalibration?'':(st?.position??state?.anchorSlot??1);
-      const remain=needsCalibration?'':(st?.remaining??state?.filledSlots??15);
+      const remain=needsCalibration?'':(st?.remaining??state?.filledSlots??PETBANK_REFILL_SLOTS);
       const savedThreshold=petbankRefillThreshold(state);
       const thresholds=[...new Set([3,6,9,12,savedThreshold])].sort((a,b)=>a-b);
       const nextLabel=st?.nextAt?`${st.nextAt.toDateString()!==new Date().toDateString()?'明天 ':''}${String(st.nextAt.getHours()).padStart(2,'0')}:${String(st.nextAt.getMinutes()).padStart(2,'0')}`:'—';
@@ -9373,7 +9374,7 @@ function showFeedingPlanModal(){
           <span style="${summaryTextStyle}">下次 ${nextLabel}</span>
         </div>
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
-          <button id="petbankRefilledBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;padding:0 8px;">補滿 15 格</button>
+          <button id="petbankRefilledBtn" type="button" ${unsavedSchedule?'disabled':''} class="tag-add-btn" style="min-height:44px;padding:0 8px;">補滿 ${PETBANK_REFILL_SLOTS} 格</button>
           <button id="petbankDetailsToggle" type="button" class="edit-feeding-plan-link" aria-controls="petbankDetails" aria-expanded="${petbankDetailsOpen}" style="min-height:44px;border:0;background:none;color:var(--ink);text-decoration:underline;font-size:12px;cursor:pointer;">核對轉盤</button>
         </div>
         ${unsavedSchedule?'<div style="font-size:12px;color:var(--ink-soft);margin-bottom:7px;">先儲存計畫，再校正轉盤。</div>':''}
