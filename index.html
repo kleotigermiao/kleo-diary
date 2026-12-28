@@ -1248,6 +1248,19 @@ async function idbPutPhoto(id, base64){
     tx.onerror = (e)=>reject(e.target.error);
   }));
 }
+// Read only referenced missing photos; do not reload the entire photo store.
+async function idbReadPhotoRefs(ids){
+  return withPhotoDbRetry(db=>new Promise((resolve,reject)=>{
+    const tx=db.transaction(PHOTO_STORE,'readonly');
+    const store=tx.objectStore(PHOTO_STORE), found=new Map();
+    for(const id of ids){
+      const req=store.get(id);
+      req.onsuccess=()=>{if(req.result)found.set(id,req.result);};
+    }
+    tx.oncomplete=()=>resolve(found);
+    tx.onerror=tx.onabort=()=>reject(tx.error||new Error('本機照片讀取中斷'));
+  }));
+}
 async function idbDeletePhoto(id){
   return withPhotoDbRetry(db => new Promise((resolve, reject)=>{
     const tx = db.transaction(PHOTO_STORE, 'readwrite');
@@ -10405,6 +10418,8 @@ async function syncFromDriveOnLogin(){
         // one side blindly — merge additively (union of both sides' entries)
         // so neither device's new data gets silently discarded.
         saveLocalHistorySnapshot('多裝置衝突合併前的本機備份');
+        syncPhase = '檢查本機照片';
+        await ensureSyncPhotos(data,file,remoteEnvelope);
         const mergedData = mergeDiaryData(data, remoteEnvelope.diary);
         data = mergedData;
         localStorage.removeItem(PHOTOS_CLEAN_FLAG); // merged-in remote entries haven't been checked by this device yet
@@ -10944,6 +10959,75 @@ function applyRemoteLockStates(remoteStates){
     }
   });
 }
+// Never guess the association between a missing photo ID and cloud bytes.
+function missingSyncPhotos(diary){
+  const missing=[];
+  for(const [date,day] of Object.entries(diary||{})){
+    for(const cat of PHOTO_CATS){
+      for(const entry of day[cat]||[]){
+        const photos=getEntryPhotoValues(entry);
+        photos.forEach((ref,index)=>{
+          if(isPhotoRef(ref)&&!photoCache.get(ref))missing.push({date,cat,entry,photos,ref,index});
+        });
+      }
+    }
+  }
+  return missing;
+}
+function exactCloudPhotoRecovery(diary,remoteDiary){
+  const candidates=new Map(), conflicts=new Set();
+  for(const m of missingSyncPhotos(diary)){
+    const {date,cat,entry,photos,ref,index}=m;
+    // A stable record ID, the same saved revision and complete photo sequence
+    // are required. Edits, new records, ambiguous duplicates or changed
+    // attachments must not acquire somebody else's old photo.
+    if(!entry._id || !(Number(entry._updatedAt)>0))continue;
+    const matches=(remoteDiary?.[date]?.[cat]||[]).filter(e=>e._id===entry._id);
+    if(matches.length!==1)continue;
+    const remote=matches[0];
+    if(remote._updatedAt!==entry._updatedAt || entryIdentityKey(remote)!==entryIdentityKey(entry))continue;
+    const old=getEntryPhotoValues(remote);
+    if(old.length!==photos.length || !old.every(p=>typeof p==='string' && p.startsWith('data:image/')))continue;
+    if(photos.some((p,i)=>{const known=isPhotoRef(p)?photoCache.get(p):p;return known&&known!==old[i];}))continue;
+    if(candidates.has(ref)&&candidates.get(ref)!==old[index])conflicts.add(ref);
+    else candidates.set(ref,old[index]);
+  }
+  conflicts.forEach(ref=>candidates.delete(ref));
+  return candidates;
+}
+async function ensureSyncPhotos(diary,file,remoteEnvelope){
+  let missing=missingSyncPhotos(diary);
+  if(!missing.length)return;
+  // The startup memory cache may have missed a photo even though IndexedDB
+  // still contains it. Recover directly from the store first.
+  const refs=[...new Set(missing.map(m=>m.ref))];
+  try{
+    const found=await idbReadPhotoRefs(refs);
+    found.forEach((image,ref)=>photoCache.set(ref,image));
+  }catch(e){console.warn('本機照片重讀未完成',e);}
+  missing=missingSyncPhotos(diary);
+  if(!missing.length)return;
+  if(!remoteEnvelope && file?.id && file.version){
+    await assertDriveVersionUnchanged(file);
+    const response=await driveApiFetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(file.id)+'?alt=media',{cache:'no-store'},DRIVE_MEDIA_TIMEOUT_MS);
+    if(!response.ok)throw new Error('無法讀取雲端照片備份（HTTP '+response.status+'）');
+    remoteEnvelope=await response.json();
+    await assertDriveVersionUnchanged(file);
+  }
+  const recovery=exactCloudPhotoRecovery(diary,remoteEnvelope?.diary);
+  for(const [ref,image] of recovery){
+    // Repair the existing photo reference, not the diary record. Save it
+    // durably before treating it as available for a new full backup.
+    await idbPutPhoto(ref,image);
+    photoCache.set(ref,image);
+  }
+  missing=missingSyncPhotos(diary);
+  if(missing.length){
+    const dates=[...new Set(missing.map(m=>m.date+' '+(m.entry.time||'')+' '+m.cat))];
+    throw new Error('仍有 '+missing.length+' 張照片無法安全復原：'+dates.slice(0,3).join('、')+(dates.length>3?' 等':'')+'；雲端備份未覆蓋');
+  }
+  refreshDiaryThumbnails();
+}
 function hydrateSyncDiary(hydratedDiary, requireAll=false){
   Object.values(hydratedDiary).forEach(day=>{
     PHOTO_CATS.forEach(cat=>{
@@ -10955,6 +11039,11 @@ function hydrateSyncDiary(hydratedDiary, requireAll=false){
             if(!photo && requireAll) throw new Error('部分本機照片尚未讀取，未覆蓋雲端備份');
             return photo || null;
           }).filter(Boolean);
+        }else if(isPhotoRef(e.photo)){
+          const photo=photoCache.get(e.photo);
+          if(!photo && requireAll) throw new Error('部分本機照片尚未讀取，未覆蓋雲端備份');
+          if(photo)e.photo=photo;
+          else delete e.photo;
         }
       });
     });
@@ -11000,10 +11089,13 @@ function pushToDrive(immediate, known){
       // Detach setting objects before the async fingerprint/metadata checks.
       const fingerprint = fingerprintSyncSnapshot(snapshot);
       const privatePayload = buildPrivateFillEnvelope(snapshot);
+      pushPhase = '讀取本機及備份照片';
+      await ensureSyncPhotos(snapshot.diary,known.file,currentEnvelope);
       hydrateSyncDiary(snapshot.diary, true);
       const serializedEnvelope = JSON.stringify(snapshot);
       // Reject a version change detected before the write; do not upload
       // an earlier download over another device's new backup.
+      pushPhase = '確認主備份版本';
       await assertDriveVersionUnchanged(known.file);
       pushPhase = '上傳主備份';
       const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${known.file.id}?uploadType=media&fields=${DRIVE_VERSION_FIELDS}`, {
