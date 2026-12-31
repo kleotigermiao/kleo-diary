@@ -9185,6 +9185,7 @@ function showSaveLogModal(){
       else if(String(l.extra||'').startsWith('push confirmed')) parts.push('Google Drive 已儲存');
       else if(l.extra === 'gpt-link') parts.push('填表副本');
       else if(l.extra === 'sync-auth') parts.push('Google 授權');
+      else if(l.extra === 'sync-interrupted') parts.push('同步中斷');
       else if(l.extra === 'push' || l.extra === 'push-precondition') parts.push('Google Drive 上傳');
       else if(String(l.extra||'').startsWith('pull-')) parts.push('Google Drive 讀取');
       else if(!l.success) parts.push('本機儲存');
@@ -10372,9 +10373,22 @@ function showDedupeModal(){
     }
   });
 }
+// Diagnostic breadcrumb only: remembers the last sync step reached, so that if
+// the page is killed mid-sync (no JS error possible) the next launch can say
+// where it stopped and how large the photo set was. Never alters sync logic.
+const SYNC_CRUMB_KEY = 'kleo-sync-crumb';
+function syncCrumb(phase){
+  try{
+    let n = 0, bytes = 0;
+    photoCache.forEach(v=>{ if(typeof v === 'string'){ n++; bytes += v.length; } });
+    localStorage.setItem(SYNC_CRUMB_KEY, JSON.stringify({phase, t: Date.now(), n, bytes}));
+  }catch(e){}
+}
+function clearSyncCrumb(){ try{ localStorage.removeItem(SYNC_CRUMB_KEY); }catch(e){} }
 async function syncFromDriveOnLogin(){
   if(isSyncing) return; // prevent overlapping sync calls from racing each other
   isSyncing = true;
+  syncCrumb('開始同步');
   clearTimeout(drivePushTimer);
   let syncPhase = '初始化';
   try{
@@ -10410,11 +10424,13 @@ async function syncFromDriveOnLogin(){
       }
     }
     syncPhase = '讀取 Google Drive 雲端資料';
+    syncCrumb('下載雲端備份');
     const res = await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {cache:'no-store'}, DRIVE_MEDIA_TIMEOUT_MS);
     const fetchOk = res.ok;
     let remoteEnvelope = null;
     if(fetchOk){
       syncPhase = '解析 Google Drive 雲端資料';
+      syncCrumb('解析雲端備份');
       try{ remoteEnvelope = await res.json(); }
       catch(parseErr){
         logSaveActivity(false, `sync parse failed: ${parseErr && parseErr.message}`, 'pull-parse');
@@ -10618,6 +10634,7 @@ async function syncFromDriveOnLogin(){
     }
   }finally{
     isSyncing = false;
+    clearSyncCrumb();
   }
 }
 
@@ -11105,20 +11122,26 @@ function pushToDrive(immediate, known){
         localStorage.setItem(SUPPLIES_KEY,JSON.stringify(supplies));
         if(document.querySelector('.supply-remind-toggle'))renderSupplies();
       }
+      syncCrumb('準備上傳');
       const snapshot = buildSyncEnvelope(false);
       const lastModified = snapshot._meta.lastModified;
       // Detach setting objects before the async fingerprint/metadata checks.
       const fingerprint = fingerprintSyncSnapshot(snapshot);
       const privatePayload = buildPrivateFillEnvelope(snapshot);
       pushPhase = '讀取本機及備份照片';
+      syncCrumb('讀取本機照片');
       await ensureSyncPhotos(snapshot.diary,known.file,currentEnvelope);
+      syncCrumb('組合照片');
       hydrateSyncDiary(snapshot.diary, true);
+      syncCrumb('序列化備份');
       const serializedEnvelope = JSON.stringify(snapshot);
+      syncCrumb('備份已序列化 ' + Math.round(serializedEnvelope.length/1048576) + ' MB');
       // Reject a version change detected before the write; do not upload
       // an earlier download over another device's new backup.
       pushPhase = '確認主備份版本';
       await assertDriveVersionUnchanged(known.file);
       pushPhase = '上傳主備份';
+      syncCrumb('上傳主備份 ' + Math.round(serializedEnvelope.length/1048576) + ' MB');
       const res = await driveApiFetch(`https://www.googleapis.com/upload/drive/v3/files/${known.file.id}?uploadType=media&fields=${DRIVE_VERSION_FIELDS}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -11165,6 +11188,20 @@ function pushToDrive(immediate, known){
 initGoogleAuth();
 
 let loadPromise = load();
+
+// If the previous sync never reached its normal end (page killed by the OS),
+// the breadcrumb is still here: report where it stopped. Diagnostic only.
+(function reportInterruptedSync(){
+  try{
+    const raw = localStorage.getItem(SYNC_CRUMB_KEY);
+    if(!raw) return;
+    localStorage.removeItem(SYNC_CRUMB_KEY);
+    const c = JSON.parse(raw);
+    if(!c || !c.phase) return;
+    const mb = Math.round((c.bytes||0)/1048576);
+    logSaveActivity(false, `上次同步在「${c.phase}」時中斷｜本機照片 ${c.n||0} 張，約 ${mb} MB`, 'sync-interrupted');
+  }catch(e){}
+})();
 </script>
 </body>
 </html>
