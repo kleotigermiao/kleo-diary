@@ -9929,6 +9929,14 @@ function showDriveAuthFailure(message){
   statusSub.textContent = '本機紀錄已保留 · ' + message;
 }
 
+const AUTH_FAIL_COUNT_KEY = 'kleo-google-auth-fail-count';
+function getAuthFailCount(){
+  try{ return parseInt(localStorage.getItem(AUTH_FAIL_COUNT_KEY) || '0', 10) || 0; }catch(e){ return 0; }
+}
+function noteAuthAttemptFailed(){
+  try{ localStorage.setItem(AUTH_FAIL_COUNT_KEY, String(Math.min(getAuthFailCount() + 1, 5))); }catch(e){}
+}
+
 const TOKEN_CACHE_KEY = 'kleo-google-token-cache';
 function getCachedToken(){
   try{
@@ -9958,20 +9966,24 @@ function initGoogleAuth(){
   gTokenClient = google.accounts.oauth2.initTokenClient({
     client_id: GOOGLE_CLIENT_ID,
     scope: DRIVE_SCOPE,
-    error_callback: ({type})=>{
+    error_callback: (err)=>{
+      const type = err && err.type;
       const msg = type === 'popup_closed' ? 'Google 登入已關閉，請再點「同步」'
         : type === 'popup_failed_to_open' ? 'Google 登入視窗未開啟，請允許彈出視窗後再點「同步」'
         : 'Google 登入未完成，請再點「同步」';
-      showDriveAuthFailure(msg);
+      noteAuthAttemptFailed();
+      showDriveAuthFailure(msg + (type ? ' [' + type + ']' : ''));
     },
     callback: async (resp)=>{
       if(resp.error || !resp.access_token){
-        showDriveAuthFailure('Google 登入未完成，請再點「同步」');
+        noteAuthAttemptFailed();
+        showDriveAuthFailure('Google 登入未完成，請再點「同步」' + (resp && resp.error ? ' [' + resp.error + ']' : ''));
         return;
       }
       gAccessToken = resp.access_token;
       cacheToken(resp.access_token, resp.expires_in);
       localStorage.setItem('kleo-google-authorized', '1');
+      try{ localStorage.removeItem(AUTH_FAIL_COUNT_KEY); }catch(e){}
       updateAuthUI(true, '同步中…');
       await syncFromDriveOnLogin();
     }
@@ -9999,8 +10011,17 @@ googleAuthBtn.addEventListener('click', ()=>{
     clearDriveAuth();
     try{
       const hasAuthorized = localStorage.getItem('kleo-google-authorized') === '1';
-      gTokenClient.requestAccessToken({ prompt: hasAuthorized ? '' : 'consent' });
+      // Escalate the prompt after a failed attempt: a silent request that
+      // flashes and closes on iOS gets a visible account chooser next time,
+      // then a full consent screen if that still does not complete.
+      const fails = getAuthFailCount();
+      const prompt = !hasAuthorized ? 'consent'
+        : fails >= 2 ? 'consent'
+        : fails === 1 ? 'select_account'
+        : '';
+      gTokenClient.requestAccessToken({ prompt });
     }catch(e){
+      noteAuthAttemptFailed();
       showDriveAuthFailure('Google 登入未啟動，請再點「同步」');
     }
   }
