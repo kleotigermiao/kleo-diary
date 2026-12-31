@@ -10376,6 +10376,44 @@ function showDedupeModal(){
 // Diagnostic breadcrumb only: remembers the last sync step reached, so that if
 // the page is killed mid-sync (no JS error possible) the next launch can say
 // where it stopped and how large the photo set was. Never alters sync logic.
+const LEAN_BACKUP_LIMIT_BYTES = 40 * 1048576;
+let leanMigrationDeclined = false;
+async function migrateFatBackup(file){
+  if(leanMigrationDeclined){
+    updateAuthUI(true, '⚠️ 雲端備份太大，尚未轉換；雲端與本機都未更動');
+    return;
+  }
+  syncCrumb('轉換雲端備份格式');
+  const mb = Math.round(Number(file.size || 0) / 1048576);
+  const ok = confirm(
+    '雲端主備份目前約 ' + mb + ' MB（內含全部照片），手機已無法完整讀取。\n\n' +
+    '要改成「只存文字」的精簡備份嗎？\n' +
+    '・以這支手機的資料為準更新雲端\n' +
+    '・舊的雲端備份會先複製一份保留，不會刪除\n' +
+    '・照片留在手機，Drive 的「Kleo Diary Photos」資料夾也有一份\n\n' +
+    '按「確定」開始；按「取消」則雲端完全不動。');
+  if(!ok){
+    leanMigrationDeclined = true;
+    updateAuthUI(true, '已取消轉換；雲端與本機都未更動');
+    return;
+  }
+  updateAuthUI(true, '正在保留舊雲端備份…');
+  const stamp = new Date().toISOString().slice(0, 10);
+  const copyRes = await driveApiFetch(
+    'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(file.id) + '/copy?fields=id,name,size',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'kleo-diary-data.fat-backup-' + stamp + '.json', parents: ['appDataFolder'] }) },
+    DRIVE_MEDIA_TIMEOUT_MS);
+  if(!copyRes.ok) throw new Error('保留舊備份失敗（HTTP ' + copyRes.status + '），雲端未更動');
+  const copy = await copyRes.json();
+  if(!copy || !copy.id || (copy.size && file.size && String(copy.size) !== String(file.size))){
+    throw new Error('舊備份複製後無法確認完整，雲端未更動');
+  }
+  logSaveActivity(true, undefined, 'fat backup preserved as ' + copy.id);
+  updateAuthUI(true, '舊備份已保留，正在上傳精簡備份…');
+  await pushToDrive(true, { file });
+}
+
 const SYNC_CRUMB_KEY = 'kleo-sync-crumb';
 function syncCrumb(phase){
   try{
@@ -10396,6 +10434,13 @@ async function syncFromDriveOnLogin(){
     if(loadPromise) await loadPromise; // make sure local data + photo cache finished initializing first
     syncPhase = '尋找 Google Drive 同步檔案';
     const {file, justCreated} = await findOrCreateDriveFile();
+    // The old main backup embeds every photo and is far too big for a phone to
+    // download and parse. Convert it once, keeping the old copy untouched.
+    if(!justCreated && Number(file.size || 0) > LEAN_BACKUP_LIMIT_BYTES){
+      syncPhase = '轉換雲端備份格式';
+      await migrateFatBackup(file);
+      return;
+    }
     const confirmed = readConfirmedDriveState();
     const localStamp = Number(localStorage.getItem('kleo-last-modified') || 0);
     const baseStamp = Number(localStorage.getItem(LAST_SYNCED_KEY) || 0);
@@ -11128,12 +11173,12 @@ function pushToDrive(immediate, known){
       // Detach setting objects before the async fingerprint/metadata checks.
       const fingerprint = fingerprintSyncSnapshot(snapshot);
       const privatePayload = buildPrivateFillEnvelope(snapshot);
-      pushPhase = '讀取本機及備份照片';
-      syncCrumb('讀取本機照片');
-      await ensureSyncPhotos(snapshot.diary,known.file,currentEnvelope);
-      syncCrumb('組合照片');
-      hydrateSyncDiary(snapshot.diary, true);
-      syncCrumb('序列化備份');
+      // Lean backup: photos are NOT embedded in the main backup any more.
+      // Entries keep only their photo references; the photo files live on this
+      // device and in the Drive "Kleo Diary Photos" folder, so a sync no longer
+      // has to read, hold and upload every photo each time.
+      pushPhase = '整理文字備份';
+      syncCrumb('序列化備份（精簡，不含照片）');
       const serializedEnvelope = JSON.stringify(snapshot);
       syncCrumb('備份已序列化 ' + Math.round(serializedEnvelope.length/1048576) + ' MB');
       // Reject a version change detected before the write; do not upload
