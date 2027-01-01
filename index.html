@@ -2568,6 +2568,7 @@ function showWetFoodWeighModal(){
       <p style="font-size:12px;color:var(--ink-soft)">勾選：按比例扣除。未勾選：重量減少先算喝水，超過剩餘水量才算吃罐頭。</p>
       <p style="font-size:12px;color:var(--ink-soft)">先儲存備餐；等 Kleo 吃過後再回來輸入剩餘重量。</p>`:
       `<p style="font-size:13px">品項：${escapeHtml(bowl.brand||'罐頭')}<br>原始罐頭：${bowl.foodG.toFixed(1)}g ／ 加水：${bowl.waterG.toFixed(1)}g<br>上次連碗重量：${bowl.lastWeight.toFixed(1)}g<br>計算方式：${bowl.mixed===false?'未混合（假設先喝水）':'已混合（按比例扣除）'}</p>
+      <div style="display:flex;gap:8px;align-items:center;margin:6px 0 10px"><select id="wbFixBrand" style="flex:1;min-width:0">${activeFoodBrands('罐頭',bowl.brand).map(b=>`<option value="${escapeHtml(b)}" ${b===bowl.brand?'selected':''}>${escapeHtml(b)}</option>`).join('')}</select><button type="button" class="tag-add-btn" id="wbFixBrandBtn" style="flex:0 0 auto">更正品項</button></div>
       <div style="border:1px solid var(--line,#ddd);border-radius:10px;padding:12px;margin:10px 0;font-size:14px">
         <div>目前剩餘罐頭（估算）</div>
         <strong style="font-size:22px" id="wbCurrentFood">${wetBowlFoodRemaining(bowl).toFixed(2)} g</strong>
@@ -2605,6 +2606,33 @@ function showWetFoodWeighModal(){
       panel.querySelector('#wbExtraWater').addEventListener('input',preview);
       panel.querySelector('#wbMixNow').addEventListener('change',preview);
     }
+    const fixBrandBtn=panel.querySelector('#wbFixBrandBtn');
+    if(fixBrandBtn)fixBrandBtn.onclick=()=>{
+      // Correct the brand of the bowl in progress, plus the diary lines it already wrote.
+      const status=panel.querySelector('#wbStatus');
+      const target=panel.querySelector('#wbFixBrand').value,old=bowl.brand;
+      if(!target||target===old){status.textContent='請選擇與目前不同的品項。';return;}
+      const foodPrefix='罐頭：'+old+' ',notePrefix='罐頭：'+old+'｜';
+      const affected=[];
+      Object.keys(data).forEach(date=>{
+        const day=data[date]||{};
+        (day.food||[]).forEach(e=>{if(e.wetBowlId===bowl.id&&typeof e.note==='string'&&e.note.startsWith(foodPrefix))affected.push({date,e,kind:'food'});});
+        (day.noteEntries||[]).forEach(e=>{if(e.wetBowlId===bowl.id&&typeof e.note==='string'&&e.note.includes(notePrefix))affected.push({date,e,kind:'note'});});
+      });
+      const lockedDate=affected.map(a=>a.date).find(d=>isDayLocked(d));
+      if(lockedDate){lockedDayWarning(lockedDate);return;}
+      if(!confirm(`把這一碗的品項從「${old}」更正為「${target}」？\n這碗已記錄的 ${affected.length} 筆飲食／備註也會一起更正，重量與時間不變。`))return;
+      saveLocalHistorySnapshot('更正罐頭品項前');
+      const backup=JSON.parse(JSON.stringify(data)),oldBowl={...bowl};
+      affected.forEach(a=>{
+        a.e.note=a.kind==='food'?'罐頭：'+target+a.e.note.slice(('罐頭：'+old).length):a.e.note.replace(notePrefix,'罐頭：'+target+'｜');
+        a.e._updatedAt=Date.now();
+      });
+      bowl.brand=target;bowl.updatedAt=Date.now();
+      if(affected.length&&!save('更正罐頭品項')){data=backup;bowl=oldBowl;status.textContent='儲存失敗，已還原，品項未更動。';return;}
+      storeWetBowl(bowl);markLocalChangeAndSync();render();draw();
+      panel.querySelector('#wbStatus').textContent=`已更正為「${target}」，連動 ${affected.length} 筆紀錄。`;
+    };
     panel.querySelector('#wbNew').onchange=e=>{newMode=e.target.checked;draw();};
     panel.querySelector('#wbSave').onclick=()=>{
       const status=panel.querySelector('#wbStatus');
